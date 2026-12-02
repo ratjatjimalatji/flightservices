@@ -1,6 +1,11 @@
 package com.bharath.flightreservation.entities;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -25,6 +30,20 @@ public class Passenger extends AbstractEntity {
 
 	@Size(max = 10)
 	private String phone;
+
+	/**
+	 * The account that booked this passenger, used for ownership checks. Null for
+	 * passengers created by staff or loaded from the sample data.
+	 *
+	 * @JsonIgnore works in both directions, and both matter:
+	 * - out: Jackson would otherwise serialize the whole AppUser, password hash included;
+	 * - in:  a client could otherwise send {"user": {"id": 5}} and attach a passenger
+	 *        to someone else's account (mass assignment).
+	 */
+	@JsonIgnore
+	@ManyToOne(fetch = FetchType.LAZY)
+	@JoinColumn(name = "user_id")
+	private AppUser user;
 
 	public String getFirstName() {
 		return firstName;
@@ -56,6 +75,14 @@ public class Passenger extends AbstractEntity {
 
 	public void setEmail(String email) {
 		this.email = email;
+	}
+
+	public AppUser getUser() {
+		return user;
+	}
+
+	public void setUser(AppUser user) {
+		this.user = user;
 	}
 
 	public String getPhone() {

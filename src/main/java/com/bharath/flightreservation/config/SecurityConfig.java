@@ -69,12 +69,15 @@ public class SecurityConfig {
 				// --- Staff ---
 				.requestMatchers("/passengers", "/passengers/**").hasRole("AGENT")
 
+				// Cancelling a reservation is a staff action.
+				.requestMatchers(HttpMethod.DELETE, "/reservations/**").hasRole("AGENT")
+
 				// --- Customers ---
-				// Booking is open to every logged-in user.
-				.requestMatchers(HttpMethod.POST, "/reservations").hasRole("CUSTOMER")
-				// Reading and changing reservations is staff-only until step 5 adds
-				// ownership checks; without them a customer could read anyone's booking.
-				.requestMatchers("/reservations", "/reservations/**").hasRole("AGENT")
+				// Booking, viewing and checking in. A URL rule can only say "customers may
+				// call this"; which reservation they may see is decided per record in
+				// ReservationRestController (ownership check), because the URL doesn't
+				// know who owns reservation 42.
+				.requestMatchers("/reservations", "/reservations/**").hasRole("CUSTOMER")
 
 				// Default deny: a new endpoint stays closed until a rule above opens it.
 				// (Since anyone can register, "authenticated" would mean "anyone".)

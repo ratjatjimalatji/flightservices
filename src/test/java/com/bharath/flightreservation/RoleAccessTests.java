@@ -115,11 +115,13 @@ class RoleAccessTests {
 				.andExpect(status().isForbidden());
 		mvc.perform(delete("/flights/" + emptyFlightId)).andExpect(status().isForbidden());
 		mvc.perform(get("/passengers")).andExpect(status().isForbidden());
-		// No ownership checks yet (step 5), so customers can't read reservations at all.
-		mvc.perform(get("/reservations")).andExpect(status().isForbidden());
-		mvc.perform(get("/reservations/" + reservationId)).andExpect(status().isForbidden());
+		// Customers may call the reservation endpoints, but only see their own
+		// (see OwnershipTests). This reservation belongs to nobody, so: hidden.
+		mvc.perform(get("/reservations")).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+		mvc.perform(get("/reservations/" + reservationId)).andExpect(status().isNotFound());
 		mvc.perform(put("/reservations/" + reservationId).contentType(MediaType.APPLICATION_JSON)
-				.content("{\"checkedIn\":true}")).andExpect(status().isForbidden());
+				.content("{\"checkedIn\":true}")).andExpect(status().isNotFound());
+		mvc.perform(delete("/reservations/" + reservationId)).andExpect(status().isForbidden());
 		mvc.perform(get("/admin/users")).andExpect(status().isForbidden());
 		mvc.perform(get("/actuator/info")).andExpect(status().isForbidden());
 	}
