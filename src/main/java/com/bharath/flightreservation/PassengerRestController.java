@@ -7,6 +7,7 @@ import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -72,7 +73,12 @@ public class PassengerRestController {
 	/**
 	 * Deleting a passenger also deletes their reservations (same behaviour as
 	 * ON DELETE CASCADE in flightdb.sql).
+	 *
+	 * Business rule: agents manage passengers (URL rule), but this wipes a
+	 * customer's whole booking history, so only an admin may do it. The check sits
+	 * on the method, so it holds however the method is reached.
 	 */
+	@PreAuthorize("hasRole('ADMIN')")
 	@DeleteMapping("/{id}")
 	@ResponseStatus(HttpStatus.NO_CONTENT)
 	@Transactional

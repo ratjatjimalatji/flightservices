@@ -32,7 +32,7 @@ import tools.jackson.databind.json.JsonMapper;
 @SpringBootTest
 @AutoConfigureMockMvc
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
-@WithMockUser // every request runs as a logged-in user unless a test says otherwise
+@WithMockUser(roles = "ADMIN") // CRUD tests run as an admin; role rules are tested in RoleAccessTests
 class FlightservicesApplicationTests {
 
 	@Autowired
@@ -159,7 +159,7 @@ class FlightservicesApplicationTests {
 	@Test
 	@WithAnonymousUser
 	void anonymousUsersCanReadFlightsAndHealth() throws Exception {
-		long id = idOf(mvc.perform(post("/flights").with(user("staff")).contentType(MediaType.APPLICATION_JSON)
+		long id = idOf(mvc.perform(post("/flights").with(user("admin").roles("ADMIN")).contentType(MediaType.APPLICATION_JSON)
 				.content(FLIGHT_JSON)).andExpect(status().isCreated()).andReturn());
 
 		mvc.perform(get("/flights").param("from", "AUS").param("to", "NYC").param("departureDate", "2018-02-05"))
@@ -190,8 +190,13 @@ class FlightservicesApplicationTests {
 				.content("{\"username\":\"test-user\",\"password\":\"test-password\"}"))
 				.andExpect(status().isCreated());
 
-		MvcResult result = mvc.perform(post("/flights").with(httpBasic("test-user", "test-password"))
-				.contentType(MediaType.APPLICATION_JSON).content(FLIGHT_JSON))
+		long flightId = idOf(mvc.perform(post("/flights").with(user("admin").roles("ADMIN"))
+				.contentType(MediaType.APPLICATION_JSON).content(FLIGHT_JSON)).andExpect(status().isCreated()).andReturn());
+
+		// A newly registered user is a CUSTOMER, which is enough to book.
+		MvcResult result = mvc.perform(post("/reservations").with(httpBasic("test-user", "test-password"))
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"flightId\":" + flightId + ",\"passengerFirstName\":\"A\",\"passengerLastName\":\"B\"}"))
 				.andExpect(status().isCreated()).andReturn();
 		assertNull(result.getRequest().getSession(false), "stateless API must not create a session");
 

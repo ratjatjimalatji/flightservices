@@ -1,7 +1,5 @@
 package com.bharath.flightreservation.security;
 
-import java.util.List;
-
 import org.springframework.security.core.userdetails.User;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
@@ -18,6 +16,7 @@ import com.bharath.flightreservation.repos.UserRepository;
  *   1. calls loadUserByUsername(name from the Authorization header),
  *   2. asks the PasswordEncoder whether the sent password matches the stored hash,
  *   3. checks the account is enabled.
+ * The authorities returned here (the user's role) are what hasRole(...) checks later.
  * This class only does step 1; it never compares passwords itself.
  *
  * Because this bean exists, Spring Boot no longer creates the default "user"
@@ -43,8 +42,8 @@ public class DatabaseUserDetailsService implements UserDetailsService {
 		return User.withUsername(user.getUsername())
 				.password(user.getPasswordHash())
 				.disabled(!user.isEnabled())
-				// No roles yet; added in step 4.
-				.authorities(List.of())
+				// roles("AGENT") becomes the authority "ROLE_AGENT".
+				.roles(user.getRole().name())
 				.build();
 	}
 }

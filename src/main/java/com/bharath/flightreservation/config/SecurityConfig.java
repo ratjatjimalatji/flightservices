@@ -10,6 +10,9 @@ import org.springframework.boot.security.autoconfigure.actuate.web.servlet.Endpo
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.access.hierarchicalroles.RoleHierarchy;
+import org.springframework.security.access.hierarchicalroles.RoleHierarchyImpl;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -27,6 +30,9 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
  * and authorizeHttpRequests (WebSecurityConfigurerAdapter and authorizeRequests are gone).
  */
 @Configuration
+// Turns on @PreAuthorize: Spring wraps those beans in a proxy that checks the
+// expression before the method runs and throws AccessDeniedException (403) if it fails.
+@EnableMethodSecurity
 public class SecurityConfig {
 
 	@Bean
@@ -37,20 +43,42 @@ public class SecurityConfig {
 			// no credentials, so it would otherwise be rejected with 401.
 			.cors(withDefaults())
 
-			// Rules are checked top to bottom; the first match wins.
+			// URL rules draw the broad lines: which roles may use which part of the API.
+			// Finer business rules live on the controller methods as @PreAuthorize.
+			// Rules are checked top to bottom; the first match wins. Each hasRole names
+			// the lowest role allowed; higher roles inherit it (see roleHierarchy()).
 			.authorizeHttpRequests(auth -> auth
+				// --- Public ---
 				// Load-balancer health check.
 				.requestMatchers(EndpointRequest.to(HealthEndpoint.class)).permitAll()
-				// Flight search and details are public: the game shows them before login.
+				// Flight search and details: the game shows them before login.
 				.requestMatchers(HttpMethod.GET, "/flights", "/flights/*").permitAll()
-				// Anyone can create an account (logging in is HTTP Basic on any request).
+				// Anyone can create an account (always as CUSTOMER).
 				.requestMatchers(HttpMethod.POST, "/auth/register").permitAll()
 				// Spring Boot renders errors (e.g. a 400 from a ResponseStatusException) by
 				// forwarding to /error, and that forward is authorized too. Without this a
 				// bad public request would come back as 401 instead of its real status.
 				.requestMatchers("/error").permitAll()
-				// Default deny: anything not listed above needs a login.
-				.anyRequest().authenticated())
+
+				// --- Admin ---
+				.requestMatchers("/flights", "/flights/**").hasRole("ADMIN")
+				.requestMatchers("/admin/**").hasRole("ADMIN")
+				// Other actuator endpoints (e.g. info) can reveal internals.
+				.requestMatchers(EndpointRequest.toAnyEndpoint()).hasRole("ADMIN")
+
+				// --- Staff ---
+				.requestMatchers("/passengers", "/passengers/**").hasRole("AGENT")
+
+				// --- Customers ---
+				// Booking is open to every logged-in user.
+				.requestMatchers(HttpMethod.POST, "/reservations").hasRole("CUSTOMER")
+				// Reading and changing reservations is staff-only until step 5 adds
+				// ownership checks; without them a customer could read anyone's booking.
+				.requestMatchers("/reservations", "/reservations/**").hasRole("AGENT")
+
+				// Default deny: a new endpoint stays closed until a rule above opens it.
+				// (Since anyone can register, "authenticated" would mean "anyone".)
+				.anyRequest().denyAll())
 
 			// CSRF is an attack where another site makes the victim's browser send a
 			// request, and the browser attaches the victim's cookies automatically.
@@ -66,6 +94,19 @@ public class SecurityConfig {
 			// Users come from DatabaseUserDetailsService, checked with passwordEncoder().
 			.httpBasic(withDefaults());
 		return http.build();
+	}
+
+	/**
+	 * ADMIN can do everything AGENT can, and AGENT everything CUSTOMER can.
+	 * Used by both the URL rules and @PreAuthorize, so hasRole("AGENT") also
+	 * lets ADMIN in without listing every role in every rule.
+	 */
+	@Bean
+	public static RoleHierarchy roleHierarchy() {
+		return RoleHierarchyImpl.withDefaultRolePrefix()
+				.role("ADMIN").implies("AGENT")
+				.role("AGENT").implies("CUSTOMER")
+				.build();
 	}
 
 	/**

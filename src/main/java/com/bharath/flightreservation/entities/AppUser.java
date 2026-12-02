@@ -4,6 +4,8 @@ import java.util.Locale;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Table;
 
 /**
@@ -23,6 +25,11 @@ public class AppUser extends AbstractEntity {
 
 	@Column(nullable = false)
 	private boolean enabled = true;
+
+	/** Stored as the name ("CUSTOMER"), not the position: reordering the enum can't change anyone's role. */
+	@Enumerated(EnumType.STRING)
+	@Column(nullable = false, length = 20)
+	private Role role = Role.CUSTOMER;
 
 	/**
 	 * Usernames are case-insensitive: "Thabo" and "thabo" are the same account.
@@ -57,9 +64,17 @@ public class AppUser extends AbstractEntity {
 		this.enabled = enabled;
 	}
 
+	public Role getRole() {
+		return role;
+	}
+
+	public void setRole(Role role) {
+		this.role = role;
+	}
+
 	@Override
 	public String toString() {
 		// Never include the password hash in logs.
-		return "AppUser [id=" + getId() + ", username=" + username + ", enabled=" + enabled + "]";
+		return "AppUser [id=" + getId() + ", username=" + username + ", role=" + role + ", enabled=" + enabled + "]";
 	}
 }

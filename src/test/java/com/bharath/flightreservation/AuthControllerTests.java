@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -72,20 +71,26 @@ class AuthControllerTests {
 				.isNotEqualTo(userRepository.findByUsername("bob").orElseThrow().getPasswordHash());
 	}
 
+	/**
+	 * Books a flight that doesn't exist. 404 means the login worked and the role
+	 * allowed it (the request reached the controller); 401 means the login failed.
+	 */
+	private ResultActions bookAs(String username, String password) throws Exception {
+		return mvc.perform(post("/reservations").with(httpBasic(username, password))
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"flightId\":999999,\"passengerFirstName\":\"A\",\"passengerLastName\":\"B\"}"));
+	}
+
 	@Test
 	void registeredUserCanLogInAndWrongPasswordOrUnknownUserCannot() throws Exception {
 		register("thabo", "correct horse battery").andExpect(status().isCreated());
 
-		mvc.perform(get("/reservations").with(httpBasic("thabo", "correct horse battery")))
-				.andExpect(status().isOk());
+		bookAs("thabo", "correct horse battery").andExpect(status().isNotFound());
 		// Usernames are case-insensitive.
-		mvc.perform(get("/reservations").with(httpBasic("THABO", "correct horse battery")))
-				.andExpect(status().isOk());
+		bookAs("THABO", "correct horse battery").andExpect(status().isNotFound());
 		// Passwords are not.
-		mvc.perform(get("/reservations").with(httpBasic("thabo", "Correct horse battery")))
-				.andExpect(status().isUnauthorized());
-		mvc.perform(get("/reservations").with(httpBasic("nobody", "correct horse battery")))
-				.andExpect(status().isUnauthorized());
+		bookAs("thabo", "Correct horse battery").andExpect(status().isUnauthorized());
+		bookAs("nobody", "correct horse battery").andExpect(status().isUnauthorized());
 	}
 
 	@Test
@@ -95,8 +100,7 @@ class AuthControllerTests {
 		user.setEnabled(false);
 		userRepository.save(user);
 
-		mvc.perform(get("/reservations").with(httpBasic("thabo", "correct horse battery")))
-				.andExpect(status().isUnauthorized());
+		bookAs("thabo", "correct horse battery").andExpect(status().isUnauthorized());
 	}
 
 	@Test
