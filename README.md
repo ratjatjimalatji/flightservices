@@ -158,6 +158,9 @@ You should see `10`, `6`, and `6`.
 > `users.sql`, then run `sudo mysql reservation < users.sql`.
 > If you already have a `users` table **without** a `ROLE` column, add it instead:
 > `sudo mysql reservation -e "ALTER TABLE users ADD COLUMN ROLE VARCHAR(20) NOT NULL DEFAULT 'CUSTOMER';"`
+>
+> Then link passengers to the account that booked them (needs the `users` table first):
+> `sudo mysql reservation -e "ALTER TABLE passenger ADD COLUMN USER_ID INT, ADD FOREIGN KEY (USER_ID) REFERENCES users(ID) ON DELETE SET NULL;"`
 
 > **Starting over:** `flightdb.sql` fails if the tables already exist. To wipe everything and reload:
 > `sudo mysql -e "DROP DATABASE reservation;"` then run `sudo mysql < flightdb.sql` again.
@@ -271,11 +274,16 @@ Every account has one role. Each role can do everything the roles below it can:
 | Role | Can do |
 |---|---|
 | **ADMIN** | Create, change and delete flights; delete passengers; change other users' roles |
-| **AGENT** (airline staff) | Manage passengers and all reservations (but not delete passengers) |
-| **CUSTOMER** | Browse flights and book. **Every new account starts here.** |
+| **AGENT** (airline staff) | Manage passengers and **everyone's** reservations, cancel reservations (but not delete passengers) |
+| **CUSTOMER** | Browse flights, book, and view / check in **their own** reservations. **Every new account starts here.** |
 
 `401 Unauthorized` means you're not logged in (or the password is wrong); `403 Forbidden` means
 you're logged in but your role isn't allowed to do that.
+
+**Reservations belong to whoever booked them.** A customer asking for someone else's reservation
+gets `404 Not Found`, the same as for an ID that doesn't exist, so nobody can find out which
+reservations exist by trying IDs. The sample reservations in `flightdb.sql` belong to no one, so
+only AGENT and ADMIN accounts can see them.
 
 **Make yourself the first admin.** Registration always creates a CUSTOMER, so the first admin is
 set directly in the database. In **Terminal 1 (on EC2)**, after registering:
@@ -319,10 +327,10 @@ All URLs start with `http://<EC2 address>:8080/flightservices`.
 | Create a passenger | POST | `/passengers` | Yes | AGENT |
 | Update a passenger | PUT | `/passengers/{id}` | Yes (all fields) | AGENT |
 | Delete a passenger | DELETE | `/passengers/{id}` | No (also deletes their reservations) | ADMIN |
-| List all reservations | GET | `/reservations` | No | AGENT |
-| Get one reservation | GET | `/reservations/{id}` | No | AGENT |
+| List reservations | GET | `/reservations` | No | CUSTOMER (sees own) / AGENT (sees all) |
+| Get one reservation | GET | `/reservations/{id}` | No | CUSTOMER (own only) |
 | Book a reservation | POST | `/reservations` | Yes (creates the passenger too) | CUSTOMER |
-| Check in / change bags | PUT | `/reservations/{id}` | Yes (only the fields you want to change) | AGENT |
+| Check in / change bags | PUT | `/reservations/{id}` | Yes (only the fields you want to change) | CUSTOMER (own only) |
 | Delete a reservation | DELETE | `/reservations/{id}` | No | AGENT |
 | List users and roles | GET | `/admin/users` | No | ADMIN |
 | Change a user's role | PUT | `/admin/users/{username}/role` | Yes (`{"role": "AGENT"}`) | ADMIN |
