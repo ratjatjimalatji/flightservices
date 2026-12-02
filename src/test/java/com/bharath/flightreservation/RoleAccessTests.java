@@ -1,7 +1,6 @@
 package com.bharath.flightreservation;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -209,27 +208,31 @@ class RoleAccessTests {
 				.andExpect(status().isCreated())
 				.andExpect(jsonPath("$.role").value("CUSTOMER"));
 
-		mvc.perform(get("/passengers").with(httpBasic("sneaky", "long-enough"))).andExpect(status().isForbidden());
+		mvc.perform(get("/passengers").with(TestLogin.as(mvc, "sneaky", "long-enough")))
+				.andExpect(status().isForbidden());
 	}
 
 	@Test
 	@WithAnonymousUser
-	void adminPromotesAUserAndTheNewRoleAppliesOnTheirNextRequest() throws Exception {
+	void adminPromotesAUserAndTheNewRoleAppliesFromTheirNextLogin() throws Exception {
 		register("role-test-admin", "admin-password").andExpect(status().isCreated());
 		register("role-test-agent", "agent-password").andExpect(status().isCreated());
 		setRole("role-test-admin", Role.ADMIN); // the documented SQL UPDATE, done in Java
 
-		mvc.perform(get("/passengers").with(httpBasic("role-test-agent", "agent-password")))
-				.andExpect(status().isForbidden());
+		var oldToken = TestLogin.as(mvc, "role-test-agent", "agent-password");
+		mvc.perform(get("/passengers").with(oldToken)).andExpect(status().isForbidden());
 
-		mvc.perform(put("/admin/users/role-test-agent/role").with(httpBasic("role-test-admin", "admin-password"))
+		mvc.perform(put("/admin/users/role-test-agent/role").with(TestLogin.as(mvc, "role-test-admin", "admin-password"))
 				.contentType(MediaType.APPLICATION_JSON).content("{\"role\":\"AGENT\"}"))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.username").value("role-test-agent"))
 				.andExpect(jsonPath("$.role").value("AGENT"));
 
-		// Roles are loaded on every request (no session), so no re-login is needed.
-		mvc.perform(get("/passengers").with(httpBasic("role-test-agent", "agent-password")))
+		// The role is inside the token: the old token still says CUSTOMER until it
+		// expires. This is the trade-off of stateless tokens.
+		mvc.perform(get("/passengers").with(oldToken)).andExpect(status().isForbidden());
+		// A fresh login picks up the new role.
+		mvc.perform(get("/passengers").with(TestLogin.as(mvc, "role-test-agent", "agent-password")))
 				.andExpect(status().isOk());
 	}
 

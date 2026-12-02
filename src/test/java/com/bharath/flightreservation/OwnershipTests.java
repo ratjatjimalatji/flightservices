@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.hasSize;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -36,7 +35,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Authorization per record: a customer may only touch their own reservations.
- * Uses real registered users and HTTP Basic logins, because ownership is stored
+ * Uses real registered users and token logins, because ownership is stored
  * in the database (passenger.user_id) and mock users have no row there.
  */
 @SpringBootTest
@@ -44,10 +43,11 @@ import tools.jackson.databind.json.JsonMapper;
 @Transactional
 class OwnershipTests {
 
-	private static final RequestPostProcessor ALICE = httpBasic("alice", "alice-password");
-	private static final RequestPostProcessor BOB = httpBasic("bob", "bob-password");
-	private static final RequestPostProcessor AGENT = httpBasic("agent", "agent-password");
-	private static final RequestPostProcessor ADMIN = httpBasic("admin", "admin-password");
+	// Bearer tokens from real logins, created in setUp() after the roles are set.
+	private RequestPostProcessor asAlice;
+	private RequestPostProcessor asBob;
+	private RequestPostProcessor asAgent;
+	private RequestPostProcessor asAdmin;
 
 	@Autowired
 	private MockMvc mvc;
@@ -80,6 +80,11 @@ class OwnershipTests {
 		register("admin", "admin-password");
 		userRepository.findByUsername("agent").orElseThrow().setRole(Role.AGENT);
 		userRepository.findByUsername("admin").orElseThrow().setRole(Role.ADMIN);
+
+		asAlice = TestLogin.as(mvc, "alice", "alice-password");
+		asBob = TestLogin.as(mvc, "bob", "bob-password");
+		asAgent = TestLogin.as(mvc, "agent", "agent-password");
+		asAdmin = TestLogin.as(mvc, "admin", "admin-password");
 	}
 
 	private void register(String username, String password) throws Exception {
@@ -97,87 +102,87 @@ class OwnershipTests {
 
 	@Test
 	void bookingIsOwnedByTheLoggedInUser() throws Exception {
-		long id = book(ALICE);
+		long id = book(asAlice);
 		assertThat(reservationRepository.findById(id).orElseThrow().getPassenger().getUser().getUsername())
 				.isEqualTo("alice");
 	}
 
 	@Test
 	void ownerCanReadAndCheckIn() throws Exception {
-		long id = book(ALICE);
+		long id = book(asAlice);
 
-		mvc.perform(get("/reservations/" + id).with(ALICE)).andExpect(status().isOk())
+		mvc.perform(get("/reservations/" + id).with(asAlice)).andExpect(status().isOk())
 				.andExpect(jsonPath("$.id").value(id));
-		mvc.perform(put("/reservations/" + id).with(ALICE).contentType(MediaType.APPLICATION_JSON)
+		mvc.perform(put("/reservations/" + id).with(asAlice).contentType(MediaType.APPLICATION_JSON)
 				.content("{\"checkedIn\":true,\"numberOfBags\":2}")).andExpect(status().isOk())
 				.andExpect(jsonPath("$.checkedIn").value(true));
 		// Legacy endpoint with the id in the body.
-		mvc.perform(put("/reservations").with(ALICE).contentType(MediaType.APPLICATION_JSON)
+		mvc.perform(put("/reservations").with(asAlice).contentType(MediaType.APPLICATION_JSON)
 				.content("{\"id\":" + id + ",\"numberOfBags\":3}")).andExpect(status().isOk())
 				.andExpect(jsonPath("$.numberOfBags").value(3));
 	}
 
 	@Test
 	void someoneElsesReservationLooksExactlyLikeOneThatDoesNotExist() throws Exception {
-		long aliceReservation = book(ALICE);
+		long aliceReservation = book(asAlice);
 		long missing = aliceReservation + 1000;
 
 		// Same status and same message template either way: Bob can't tell which ids exist.
-		mvc.perform(get("/reservations/" + aliceReservation).with(BOB)).andExpect(status().isNotFound())
+		mvc.perform(get("/reservations/" + aliceReservation).with(asBob)).andExpect(status().isNotFound())
 				.andExpect(jsonPath("$.message").value("Reservation not found with id " + aliceReservation));
-		mvc.perform(get("/reservations/" + missing).with(BOB)).andExpect(status().isNotFound())
+		mvc.perform(get("/reservations/" + missing).with(asBob)).andExpect(status().isNotFound())
 				.andExpect(jsonPath("$.message").value("Reservation not found with id " + missing));
 	}
 
 	@Test
 	void otherCustomersCannotChangeOrCancelIt() throws Exception {
-		long id = book(ALICE);
+		long id = book(asAlice);
 
-		mvc.perform(put("/reservations/" + id).with(BOB).contentType(MediaType.APPLICATION_JSON)
+		mvc.perform(put("/reservations/" + id).with(asBob).contentType(MediaType.APPLICATION_JSON)
 				.content("{\"checkedIn\":true}")).andExpect(status().isNotFound());
 		// The legacy endpoint takes the id from the body; it's checked just the same.
-		mvc.perform(put("/reservations").with(BOB).contentType(MediaType.APPLICATION_JSON)
+		mvc.perform(put("/reservations").with(asBob).contentType(MediaType.APPLICATION_JSON)
 				.content("{\"id\":" + id + ",\"checkedIn\":true}")).andExpect(status().isNotFound());
 		// Customers can't cancel at all (role rule), not even their own.
-		mvc.perform(delete("/reservations/" + id).with(BOB)).andExpect(status().isForbidden());
-		mvc.perform(delete("/reservations/" + id).with(ALICE)).andExpect(status().isForbidden());
+		mvc.perform(delete("/reservations/" + id).with(asBob)).andExpect(status().isForbidden());
+		mvc.perform(delete("/reservations/" + id).with(asAlice)).andExpect(status().isForbidden());
 
 		assertThat(reservationRepository.findById(id).orElseThrow().getCheckedIn()).isFalse();
 	}
 
 	@Test
 	void listShowsCustomersOnlyTheirOwnAndStaffEverything() throws Exception {
-		long a1 = book(ALICE);
-		long a2 = book(ALICE);
-		long b1 = book(BOB);
+		long a1 = book(asAlice);
+		long a2 = book(asAlice);
+		long b1 = book(asBob);
 
-		mvc.perform(get("/reservations").with(ALICE)).andExpect(status().isOk())
+		mvc.perform(get("/reservations").with(asAlice)).andExpect(status().isOk())
 				.andExpect(jsonPath("$", hasSize(2)))
 				.andExpect(jsonPath("$[*].id", containsInAnyOrder((int) a1, (int) a2)));
-		mvc.perform(get("/reservations").with(BOB)).andExpect(status().isOk())
+		mvc.perform(get("/reservations").with(asBob)).andExpect(status().isOk())
 				.andExpect(jsonPath("$", hasSize(1)))
 				.andExpect(jsonPath("$[0].id").value(b1));
-		mvc.perform(get("/reservations").with(AGENT)).andExpect(status().isOk())
+		mvc.perform(get("/reservations").with(asAgent)).andExpect(status().isOk())
 				.andExpect(jsonPath("$[*].id", hasItems((int) a1, (int) a2, (int) b1)));
 	}
 
 	@Test
 	void staffCanReadAndChangeAnyReservationIncludingAdminsThroughTheHierarchy() throws Exception {
-		long id = book(ALICE);
+		long id = book(asAlice);
 
-		mvc.perform(get("/reservations/" + id).with(AGENT)).andExpect(status().isOk());
-		mvc.perform(put("/reservations/" + id).with(AGENT).contentType(MediaType.APPLICATION_JSON)
+		mvc.perform(get("/reservations/" + id).with(asAgent)).andExpect(status().isOk());
+		mvc.perform(put("/reservations/" + id).with(asAgent).contentType(MediaType.APPLICATION_JSON)
 				.content("{\"checkedIn\":true}")).andExpect(status().isOk());
-		// ADMIN's only authority is ROLE_ADMIN; CurrentUser expands it through the hierarchy.
-		mvc.perform(get("/reservations/" + id).with(ADMIN)).andExpect(status().isOk());
-		mvc.perform(delete("/reservations/" + id).with(AGENT)).andExpect(status().isNoContent());
+		// asAdmin's only authority is ROLE_ADMIN; CurrentUser expands it through the hierarchy.
+		mvc.perform(get("/reservations/" + id).with(asAdmin)).andExpect(status().isOk());
+		mvc.perform(delete("/reservations/" + id).with(asAgent)).andExpect(status().isNoContent());
 	}
 
 	@Test
 	void responsesNeverContainTheOwnersAccount() throws Exception {
-		long id = book(ALICE);
+		long id = book(asAlice);
 
-		String json = mvc.perform(get("/reservations/" + id).with(ALICE)).andExpect(status().isOk())
+		String json = mvc.perform(get("/reservations/" + id).with(asAlice)).andExpect(status().isOk())
 				.andExpect(jsonPath("$.passenger.firstName").value("A"))
 				.andExpect(jsonPath("$.passenger.user").doesNotExist())
 				.andReturn().getResponse().getContentAsString();
@@ -189,14 +194,14 @@ class OwnershipTests {
 		long aliceId = userRepository.findByUsername("alice").orElseThrow().getId();
 
 		// Staff creating a passenger can't attach it to Alice's account...
-		MvcResult result = mvc.perform(post("/passengers").with(AGENT).contentType(MediaType.APPLICATION_JSON)
+		MvcResult result = mvc.perform(post("/passengers").with(asAgent).contentType(MediaType.APPLICATION_JSON)
 				.content("{\"firstName\":\"X\",\"lastName\":\"Y\",\"user\":{\"id\":" + aliceId + "}}"))
 				.andExpect(status().isCreated()).andReturn();
 		long passengerId = mapper.readTree(result.getResponse().getContentAsString()).get("id").asLong();
 		assertThat(passengerRepository.findById(passengerId).orElseThrow().getUser()).isNull();
 
 		// ...and Bob can't book "as" Alice: the owner always comes from the login.
-		MvcResult booking = mvc.perform(post("/reservations").with(BOB).contentType(MediaType.APPLICATION_JSON)
+		MvcResult booking = mvc.perform(post("/reservations").with(asBob).contentType(MediaType.APPLICATION_JSON)
 				.content("{\"flightId\":" + flightId + ",\"passengerFirstName\":\"A\",\"passengerLastName\":\"B\","
 						+ "\"user\":{\"id\":" + aliceId + "},\"username\":\"alice\"}"))
 				.andExpect(status().isCreated()).andReturn();

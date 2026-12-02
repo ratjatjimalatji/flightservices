@@ -53,8 +53,8 @@ public class SecurityConfig {
 				.requestMatchers(EndpointRequest.to(HealthEndpoint.class)).permitAll()
 				// Flight search and details: the game shows them before login.
 				.requestMatchers(HttpMethod.GET, "/flights", "/flights/*").permitAll()
-				// Anyone can create an account (always as CUSTOMER).
-				.requestMatchers(HttpMethod.POST, "/auth/register").permitAll()
+				// Anyone can create an account (always as CUSTOMER) and log in.
+				.requestMatchers(HttpMethod.POST, "/auth/register", "/auth/login").permitAll()
 				// Spring Boot renders errors (e.g. a 400 from a ResponseStatusException) by
 				// forwarding to /error, and that forward is authorized too. Without this a
 				// bad public request would come back as 401 instead of its real status.
@@ -86,16 +86,20 @@ public class SecurityConfig {
 			// CSRF is an attack where another site makes the victim's browser send a
 			// request, and the browser attaches the victim's cookies automatically.
 			// This API keeps no cookies: there is no session and no form login, and
-			// clients send credentials in the Authorization header on every request,
+			// clients send a token in the Authorization header on every request,
 			// which a browser never adds by itself to a cross-site request. With
 			// nothing for an attacker to ride on, CSRF tokens add no protection.
 			// If cookie-based login is ever added, CSRF protection must come back.
 			.csrf(csrf -> csrf.disable())
 			.sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
 
-			// Username + password in the Authorization header for now; JWTs later.
-			// Users come from DatabaseUserDetailsService, checked with passwordEncoder().
-			.httpBasic(withDefaults());
+			// Every request except the public ones must carry "Authorization: Bearer <JWT>"
+			// from POST /auth/login. Spring checks the token (JwtConfig.jwtDecoder) and
+			// builds the user from it (JwtConfig.jwtAuthenticationConverter). A missing or
+			// bad token gets 401 with "WWW-Authenticate: Bearer", which, unlike Basic,
+			// doesn't make browsers pop up a password dialog.
+			// HTTP Basic is gone: the password is only ever sent to /auth/login.
+			.oauth2ResourceServer(oauth2 -> oauth2.jwt(withDefaults()));
 		return http.build();
 	}
 

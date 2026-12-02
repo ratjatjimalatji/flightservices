@@ -3,7 +3,6 @@ package com.bharath.flightreservation;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -185,7 +184,7 @@ class FlightservicesApplicationTests {
 
 	@Test
 	@WithAnonymousUser
-	void httpBasicLoginWorksWithoutCsrfTokenAndCreatesNoSession() throws Exception {
+	void tokenLoginWorksWithoutCsrfTokenAndCreatesNoSession() throws Exception {
 		mvc.perform(post("/auth/register").contentType(MediaType.APPLICATION_JSON)
 				.content("{\"username\":\"test-user\",\"password\":\"test-password\"}"))
 				.andExpect(status().isCreated());
@@ -194,13 +193,14 @@ class FlightservicesApplicationTests {
 				.contentType(MediaType.APPLICATION_JSON).content(FLIGHT_JSON)).andExpect(status().isCreated()).andReturn());
 
 		// A newly registered user is a CUSTOMER, which is enough to book.
-		MvcResult result = mvc.perform(post("/reservations").with(httpBasic("test-user", "test-password"))
+		MvcResult result = mvc.perform(post("/reservations").with(TestLogin.as(mvc, "test-user", "test-password"))
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"flightId\":" + flightId + ",\"passengerFirstName\":\"A\",\"passengerLastName\":\"B\"}"))
 				.andExpect(status().isCreated()).andReturn();
 		assertNull(result.getRequest().getSession(false), "stateless API must not create a session");
 
-		mvc.perform(get("/passengers").with(httpBasic("test-user", "wrong-password")))
+		mvc.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON)
+				.content("{\"username\":\"test-user\",\"password\":\"wrong-password\"}"))
 				.andExpect(status().isUnauthorized());
 	}
 

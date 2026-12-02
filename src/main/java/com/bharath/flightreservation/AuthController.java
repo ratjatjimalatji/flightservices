@@ -14,12 +14,15 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.bharath.flightreservation.dto.LoginRequest;
 import com.bharath.flightreservation.dto.RegisterRequest;
+import com.bharath.flightreservation.dto.TokenResponse;
 import com.bharath.flightreservation.dto.UserResponse;
 import com.bharath.flightreservation.entities.AppUser;
 import com.bharath.flightreservation.exception.BadRequestException;
 import com.bharath.flightreservation.exception.ConflictException;
 import com.bharath.flightreservation.repos.UserRepository;
+import com.bharath.flightreservation.security.TokenService;
 
 @RestController
 @RequestMapping("/auth")
@@ -32,13 +35,28 @@ public class AuthController {
 
 	private final UserRepository userRepository;
 	private final PasswordEncoder passwordEncoder;
+	private final TokenService tokenService;
 
-	public AuthController(UserRepository userRepository, PasswordEncoder passwordEncoder) {
+	public AuthController(UserRepository userRepository, PasswordEncoder passwordEncoder, TokenService tokenService) {
 		this.userRepository = userRepository;
 		this.passwordEncoder = passwordEncoder;
+		this.tokenService = tokenService;
 	}
 
-	/** Public: creates an account. Log in afterwards with HTTP Basic. */
+	/**
+	 * Public: swaps a username and password for a signed token. This is the only
+	 * request that carries the password; every other request sends the token.
+	 * A wrong password, unknown user or disabled account all give the same 401
+	 * (see GlobalExceptionHandler).
+	 */
+	@PostMapping("/login")
+	public TokenResponse login(@Valid @RequestBody LoginRequest request) {
+		TokenResponse token = tokenService.login(request.username(), request.password());
+		LOGGER.info("Issued token for {}", token.username());
+		return token;
+	}
+
+	/** Public: creates an account. Log in afterwards with POST /auth/login. */
 	@PostMapping("/register")
 	@ResponseStatus(HttpStatus.CREATED)
 	public UserResponse register(@Valid @RequestBody RegisterRequest request) {

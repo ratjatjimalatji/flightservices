@@ -3,7 +3,6 @@ package com.bharath.flightreservation;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -71,26 +70,28 @@ class AuthControllerTests {
 				.isNotEqualTo(userRepository.findByUsername("bob").orElseThrow().getPasswordHash());
 	}
 
-	/**
-	 * Books a flight that doesn't exist. 404 means the login worked and the role
-	 * allowed it (the request reached the controller); 401 means the login failed.
-	 */
-	private ResultActions bookAs(String username, String password) throws Exception {
-		return mvc.perform(post("/reservations").with(httpBasic(username, password))
-				.contentType(MediaType.APPLICATION_JSON)
-				.content("{\"flightId\":999999,\"passengerFirstName\":\"A\",\"passengerLastName\":\"B\"}"));
+	private ResultActions login(String username, String password) throws Exception {
+		return mvc.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON)
+				.content("{\"username\":\"" + username + "\",\"password\":\"" + password + "\"}"));
 	}
+
+	private static final String LOGIN_FAILED = "Invalid username or password";
 
 	@Test
 	void registeredUserCanLogInAndWrongPasswordOrUnknownUserCannot() throws Exception {
 		register("thabo", "correct horse battery").andExpect(status().isCreated());
 
-		bookAs("thabo", "correct horse battery").andExpect(status().isNotFound());
+		login("thabo", "correct horse battery").andExpect(status().isOk())
+				.andExpect(jsonPath("$.username").value("thabo"));
 		// Usernames are case-insensitive.
-		bookAs("THABO", "correct horse battery").andExpect(status().isNotFound());
-		// Passwords are not.
-		bookAs("thabo", "Correct horse battery").andExpect(status().isUnauthorized());
-		bookAs("nobody", "correct horse battery").andExpect(status().isUnauthorized());
+		login("THABO", "correct horse battery").andExpect(status().isOk())
+				.andExpect(jsonPath("$.username").value("thabo"));
+		// Passwords are not. Wrong password and unknown user look the same.
+		login("thabo", "Correct horse battery").andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.message").value(LOGIN_FAILED));
+		login("nobody", "correct horse battery").andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.message").value(LOGIN_FAILED));
+		login("thabo", "").andExpect(status().isBadRequest());
 	}
 
 	@Test
@@ -100,7 +101,12 @@ class AuthControllerTests {
 		user.setEnabled(false);
 		userRepository.save(user);
 
-		bookAs("thabo", "correct horse battery").andExpect(status().isUnauthorized());
+		// Same message as a wrong password, even with the right one, so it doesn't
+		// reveal that the account exists.
+		login("thabo", "correct horse battery").andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.message").value(LOGIN_FAILED));
+		login("thabo", "wrong").andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.message").value(LOGIN_FAILED));
 	}
 
 	@Test
