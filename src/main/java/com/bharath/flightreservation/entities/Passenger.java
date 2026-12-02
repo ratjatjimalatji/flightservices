@@ -19,7 +19,7 @@ public class Passenger extends AbstractEntity {
 	@Size(max = 256)
 	private String middleName;
 
-	@Email
+	@Email(regexp = "^[A-Za-z0-9_%+-]+(?:\\.[A-Za-z0-9_%+-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]{2,63}$" , message = "Invalid email address")
 	@Size(max = 50)
 	private String email;
 
