@@ -169,12 +169,25 @@ You should see `10`, `6`, and `6`.
 
 ## 6. Start the server (Terminal 1)
 
-The app needs the database password. **It is never stored in the code** – give it to the app in one of two ways.
+The app needs two secrets. **Neither is ever stored in the code:**
+
+- the **database password**, and
+- a **JWT signing secret**: a random key the app uses to sign login tokens. Anyone who has it
+  can create a token for any user, admins included. Generate it **once** on EC2 and keep it:
+
+  ```bash
+  openssl rand -base64 32
+  ```
+
+  Keep using the same value across restarts. Changing it logs everyone out (all existing tokens
+  stop working), which is also how you'd react if it ever leaked.
+
+Give both to the app in one of two ways.
 
 **Option A – environment variables on the command line** (quickest):
 
 ```bash
-DB_USERNAME=flightapp DB_PASSWORD='YourStrongPassword' java -jar flightservices.jar
+DB_USERNAME=flightapp DB_PASSWORD='YourStrongPassword' JWT_SECRET='paste-the-openssl-output' java -jar flightservices.jar
 ```
 
 **Option B – a private settings file** (so you don't retype it). In the same folder as the JAR:
@@ -183,11 +196,13 @@ DB_USERNAME=flightapp DB_PASSWORD='YourStrongPassword' java -jar flightservices.
 nano application-local.properties
 ```
 
-Type these two lines (with your password), then save with `Ctrl + O`, `Enter`, and exit with `Ctrl + X`:
+Type these three lines (with your password and the `openssl` output), then save with `Ctrl + O`,
+`Enter`, and exit with `Ctrl + X`:
 
 ```properties
 spring.datasource.username=flightapp
 spring.datasource.password=YourStrongPassword
+app.jwt.secret=paste-the-openssl-output
 ```
 
 Lock the file down and start the app:
@@ -218,6 +233,8 @@ Optional settings (put them before `java -jar` like the ones above):
 | `DB_NAME` | `reservation` | Database name |
 | `DB_USERNAME` | `root` | Database user |
 | `DB_PASSWORD` | **none – required** | Database password |
+| `JWT_SECRET` | **none – required** | Token signing key (`openssl rand -base64 32`); the app won't start without it |
+| `JWT_EXPIRY` | `1h` | How long a login token stays valid (e.g. `30m`, `8h`) |
 | `PORT` | `8080` | Port the API listens on |
 | `SHOW_SQL` | `false` | `true` prints every SQL query |
 
@@ -253,19 +270,24 @@ $account = @{ username = "lerato"; password = "choose-a-long-password" } | Conve
 Invoke-RestMethod -Method Post -Uri "$base/auth/register" -ContentType "application/json" -Body $account
 ```
 
-Then save your login in a variable (do this every time you open a new Terminal 2). The examples
-below add `-Headers $auth` to every request that needs it:
+Then **log in**: this sends your password once and gets back a **token** (a signed "boarding pass"
+that proves who you are). Save it in `$auth`; the examples below add `-Headers $auth` to every
+request that needs it. Do this every time you open a new Terminal 2, and again when the token
+expires after **1 hour** (requests start returning `401`):
 
 ```powershell
-$pair = "lerato:choose-a-long-password"
-$auth = @{ Authorization = "Basic " + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pair)) }
+$login = @{ username = "lerato"; password = "choose-a-long-password" } | ConvertTo-Json
+$token = (Invoke-RestMethod -Method Post -Uri "$base/auth/login" -ContentType "application/json" -Body $login).accessToken
+$auth  = @{ Authorization = "Bearer $token" }
 
-Invoke-RestMethod "$base/reservations" -Headers $auth    # should list reservations
+Invoke-RestMethod "$base/reservations" -Headers $auth    # should list your reservations
 ```
 
-> **This is HTTP Basic:** the username and password are sent with every request, only
-> Base64-encoded, **not encrypted**. Over plain `http://` anyone on the network path can read them.
-> Use a test password until the API is behind HTTPS.
+> **Over plain `http://`, the password (at login) and the token (on every request) are readable by
+> anyone on the network path**, and a stolen token works for up to an hour. Use a test password
+> until the API is behind HTTPS. The token's contents (username, role, expiry) are only encoded,
+> not encrypted: paste one into a JWT decoder and you'll see them. Its signature is what stops
+> anyone from changing them.
 
 ### Roles: who can do what
 
@@ -292,8 +314,9 @@ set directly in the database. In **Terminal 1 (on EC2)**, after registering:
 sudo mysql reservation -e "UPDATE users SET ROLE = 'ADMIN' WHERE USERNAME = 'lerato';"
 ```
 
-No restart or re-login is needed: the role is read on every request. Most examples below need
-ADMIN or AGENT, so do this before trying them.
+Then **log in again**: your role is written into the token when you log in, so a token from
+before the change still says CUSTOMER (until it expires). The same applies to anyone whose role
+you change. Most examples below need ADMIN or AGENT, so do this before trying them.
 
 **Give someone else a role** (as an admin, from Terminal 2). Roles: `CUSTOMER`, `AGENT`, `ADMIN`.
 You can't change your own role, so there's always at least one admin.
@@ -316,6 +339,7 @@ All URLs start with `http://<EC2 address>:8080/flightservices`.
 | Action | Method | URL | Body needed? | Lowest role |
 |---|---|---|---|---|
 | Create an account | POST | `/auth/register` | Yes | Anyone |
+| Log in (get a token) | POST | `/auth/login` | Yes | Anyone |
 | List all flights | GET | `/flights` | No | Anyone |
 | Search flights | GET | `/flights?from=AUS&to=NYC&departureDate=2018-02-05` | No | Anyone |
 | Get one flight | GET | `/flights/{id}` | No | Anyone |
@@ -512,16 +536,20 @@ Invoke-RestMethod -Method Delete -Uri "$base/reservations/7" -Headers $auth
 
 ```bash
 BASE=http://YOUR-EC2-PUBLIC-DNS:8080/flightservices
-AUTH='lerato:choose-a-long-password'   # your username:password
 
 curl -X POST $BASE/auth/register -H "Content-Type: application/json" \
   -d '{"username":"lerato","password":"choose-a-long-password"}'
 
+# Log in and keep the token (needs jq; or copy "accessToken" from the output by hand)
+TOKEN=$(curl -s -X POST $BASE/auth/login -H "Content-Type: application/json" \
+  -d '{"username":"lerato","password":"choose-a-long-password"}' | jq -r .accessToken)
+AUTH="Authorization: Bearer $TOKEN"
+
 curl $BASE/flights                     # public, no login
-curl -u "$AUTH" -X POST $BASE/reservations -H "Content-Type: application/json" \
+curl -H "$AUTH" -X POST $BASE/reservations -H "Content-Type: application/json" \
   -d '{"flightId":2,"passengerFirstName":"Sipho","passengerLastName":"Ndlovu"}'
-curl -u "$AUTH" -X PUT $BASE/reservations/7 -H "Content-Type: application/json" -d '{"checkedIn":true,"numberOfBags":2}'
-curl -u "$AUTH" -X DELETE $BASE/reservations/7
+curl -H "$AUTH" -X PUT $BASE/reservations/7 -H "Content-Type: application/json" -d '{"checkedIn":true,"numberOfBags":2}'
+curl -H "$AUTH" -X DELETE $BASE/reservations/7
 ```
 
 ---
@@ -534,7 +562,7 @@ curl -u "$AUTH" -X DELETE $BASE/reservations/7
 | 201 Created | Record created (POST) | Note the `id` in the response |
 | 204 No Content | Deleted (DELETE) | Nothing is printed – that's normal |
 | 400 Bad Request | Missing / invalid field or bad JSON | Read the `message` – it names the field |
-| 401 Unauthorized | No login, or wrong username / password | Check `$auth` (PowerShell) or `-u` (curl); register first if needed |
+| 401 Unauthorized | No token, token expired (after 1 hour), or wrong username / password at login | Log in again (`POST /auth/login`) and update `$auth`; register first if needed |
 | 403 Forbidden | Logged in, but your role isn't allowed to do this | See "Roles: who can do what"; ask an admin for a higher role |
 | 404 Not Found | That ID doesn't exist | List the records with GET to find valid IDs |
 | 409 Conflict | Not allowed with current data (e.g. deleting a flight with reservations, or a username that's taken) | Delete the related records first, or pick another username |
@@ -548,7 +576,7 @@ In PowerShell, errors appear in red; the server's explanation is in the `message
 Instead of step 6, start the app in the background (Terminal 1):
 
 ```bash
-DB_USERNAME=flightapp DB_PASSWORD='YourStrongPassword' nohup java -jar flightservices.jar > app.log 2>&1 &
+DB_USERNAME=flightapp DB_PASSWORD='YourStrongPassword' JWT_SECRET='paste-the-openssl-output' nohup java -jar flightservices.jar > app.log 2>&1 &
 tail -f app.log          # watch the log; Ctrl + C stops watching (the app keeps running)
 ```
 
@@ -590,7 +618,12 @@ You only need a new JAR when the **code** changes. Adding data (POST / PUT / DEL
 With MySQL running on your computer and `flightdb.sql` loaded:
 
 ```powershell
-# One-time: create your private settings file, then put your MySQL username/password in it
+# One-time: generate a JWT secret (crypto-strength random bytes; don't use Get-Random for keys)
+$bytes = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+[Convert]::ToBase64String($bytes)
+
+# One-time: create your private settings file, then put your MySQL username/password
+# and the secret above (app.jwt.secret=...) in it
 Copy-Item application-local.properties.example application-local.properties
 notepad application-local.properties
 
