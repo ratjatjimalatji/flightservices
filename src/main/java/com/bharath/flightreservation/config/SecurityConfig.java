@@ -5,8 +5,8 @@ import static org.springframework.security.config.Customizer.withDefaults;
 import java.util.Arrays;
 
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.actuate.autoconfigure.security.servlet.EndpointRequest;
-import org.springframework.boot.actuate.health.HealthEndpoint;
+import org.springframework.boot.health.actuate.endpoint.HealthEndpoint;
+import org.springframework.boot.security.autoconfigure.actuate.web.servlet.EndpointRequest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -19,8 +19,8 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
  * Step 1: the same rules Spring Boot applies by default, written out so we own them,
  * plus one CORS policy for the whole API (replaces @CrossOrigin on each controller).
  *
- * Spring Security 5.7 (Spring Boot 2.7): a SecurityFilterChain bean, not the
- * deprecated WebSecurityConfigurerAdapter.
+ * Spring Security 7 (Spring Boot 4): a SecurityFilterChain bean with the lambda DSL
+ * and authorizeHttpRequests (WebSecurityConfigurerAdapter and authorizeRequests are gone).
  */
 @Configuration
 public class SecurityConfig {
@@ -32,7 +32,7 @@ public class SecurityConfig {
 			// inside the security chain: the browser's preflight OPTIONS request has
 			// no credentials, so it would otherwise be rejected with 401.
 			.cors(withDefaults())
-			.authorizeRequests(auth -> auth
+			.authorizeHttpRequests(auth -> auth
 				// Boot's default lets the load-balancer health check through; keep that.
 				.requestMatchers(EndpointRequest.to(HealthEndpoint.class)).permitAll()
 				.anyRequest().authenticated())

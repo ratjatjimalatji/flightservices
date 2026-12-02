@@ -42,14 +42,17 @@ Without the 8080 rule your requests will time out.
 
 ## 2. Build the JAR and copy files to EC2
 
-Do this in **Terminal 2 (your computer)**, inside the project folder.
+Do this in **Terminal 2 (your computer)**, inside the project folder. You need **JDK 17 or newer**
+(the app runs on Spring Boot 4). Maven itself is not needed: `mvnw` downloads the right version.
 
 ```powershell
 cd C:\path\to\flightservices
 
 # Build (creates target\flightservices.jar)
-mvn clean package
+.\mvnw clean package
 ```
+
+On Mac / Linux use `./mvnw clean package`.
 
 Copy the JAR and the database script to the EC2 instance:
 
@@ -480,7 +483,7 @@ pkill -f flightservices.jar
 
 You only need a new JAR when the **code** changes. Adding data (POST / PUT / DELETE) does **not** need a new JAR.
 
-1. Terminal 2: `mvn clean package`, then copy the new JAR to EC2 (step 2).
+1. Terminal 2: `.\mvnw clean package`, then copy the new JAR to EC2 (step 2).
 2. Terminal 1: stop the running app (`Ctrl + C` or `pkill -f flightservices.jar`).
 3. Terminal 1: start it again (step 6).
 
@@ -510,7 +513,7 @@ With MySQL running on your computer and `flightdb.sql` loaded:
 Copy-Item application-local.properties.example application-local.properties
 notepad application-local.properties
 
-mvn spring-boot:run
+.\mvnw spring-boot:run
 # or
 java -jar target\flightservices.jar
 ```
