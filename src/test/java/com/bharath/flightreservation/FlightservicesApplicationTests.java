@@ -1,18 +1,28 @@
 package com.bharath.flightreservation;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcBuilderCustomizer;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.security.test.context.support.WithAnonymousUser;
+import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -23,7 +33,17 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 @SpringBootTest
 @AutoConfigureMockMvc
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
+@WithMockUser // every request runs as a logged-in user unless a test says otherwise
 class FlightservicesApplicationTests {
+
+	/** Sends a valid CSRF token with every request. Remove once CSRF is disabled (step 2). */
+	@TestConfiguration
+	static class CsrfForAllRequests {
+		@Bean
+		MockMvcBuilderCustomizer csrfCustomizer() {
+			return builder -> builder.defaultRequest(get("/").with(csrf()));
+		}
+	}
 
 	@Autowired
 	private MockMvc mvc;
@@ -144,6 +164,33 @@ class FlightservicesApplicationTests {
 
 		mvc.perform(delete("/passengers/" + passengerId)).andExpect(status().isNoContent());
 		mvc.perform(get("/reservations/" + reservationId)).andExpect(status().isNotFound());
+	}
+
+	@Test
+	@WithAnonymousUser
+	void anonymousRequestsAreRejectedButHealthIsOpen() throws Exception {
+		mvc.perform(get("/flights")).andExpect(status().isUnauthorized());
+		mvc.perform(get("/actuator/health")).andExpect(status().isOk());
+	}
+
+	@Test
+	@WithAnonymousUser
+	void corsPreflightSucceedsWithoutCredentials() throws Exception {
+		mvc.perform(options("/flights").header(HttpHeaders.ORIGIN, "http://localhost:5173")
+				.header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "DELETE")
+				.header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "authorization,content-type"))
+				.andExpect(status().isOk())
+				.andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "http://localhost:5173"))
+				.andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS, containsString("DELETE")));
+	}
+
+	@Test
+	@WithAnonymousUser
+	void corsHeadersArePresentEvenOn401() throws Exception {
+		// Without this the browser hides the 401 from the game's JavaScript ("CORS error").
+		mvc.perform(get("/flights").header(HttpHeaders.ORIGIN, "http://localhost:5173"))
+				.andExpect(status().isUnauthorized())
+				.andExpect(header().exists(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN));
 	}
 
 }
