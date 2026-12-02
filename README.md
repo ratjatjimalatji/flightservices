@@ -156,6 +156,8 @@ You should see `10`, `6`, and `6`.
 > **Adding the users table** to a database you created before logins existed (keeps your data):
 > copy the `CREATE TABLE IF NOT EXISTS users ...` statement from `flightdb.sql` into a file such as
 > `users.sql`, then run `sudo mysql reservation < users.sql`.
+> If you already have a `users` table **without** a `ROLE` column, add it instead:
+> `sudo mysql reservation -e "ALTER TABLE users ADD COLUMN ROLE VARCHAR(20) NOT NULL DEFAULT 'CUSTOMER';"`
 
 > **Starting over:** `flightdb.sql` fails if the tables already exist. To wipe everything and reload:
 > `sudo mysql -e "DROP DATABASE reservation;"` then run `sudo mysql < flightdb.sql` again.
@@ -262,6 +264,39 @@ Invoke-RestMethod "$base/reservations" -Headers $auth    # should list reservati
 > Base64-encoded, **not encrypted**. Over plain `http://` anyone on the network path can read them.
 > Use a test password until the API is behind HTTPS.
 
+### Roles: who can do what
+
+Every account has one role. Each role can do everything the roles below it can:
+
+| Role | Can do |
+|---|---|
+| **ADMIN** | Create, change and delete flights; delete passengers; change other users' roles |
+| **AGENT** (airline staff) | Manage passengers and all reservations (but not delete passengers) |
+| **CUSTOMER** | Browse flights and book. **Every new account starts here.** |
+
+`401 Unauthorized` means you're not logged in (or the password is wrong); `403 Forbidden` means
+you're logged in but your role isn't allowed to do that.
+
+**Make yourself the first admin.** Registration always creates a CUSTOMER, so the first admin is
+set directly in the database. In **Terminal 1 (on EC2)**, after registering:
+
+```bash
+sudo mysql reservation -e "UPDATE users SET ROLE = 'ADMIN' WHERE USERNAME = 'lerato';"
+```
+
+No restart or re-login is needed: the role is read on every request. Most examples below need
+ADMIN or AGENT, so do this before trying them.
+
+**Give someone else a role** (as an admin, from Terminal 2). Roles: `CUSTOMER`, `AGENT`, `ADMIN`.
+You can't change your own role, so there's always at least one admin.
+
+```powershell
+Invoke-RestMethod "$base/admin/users" -Headers $auth      # list users and their roles
+
+Invoke-RestMethod -Method Put -Uri "$base/admin/users/sipho/role" -ContentType "application/json" `
+    -Body '{"role": "AGENT"}' -Headers $auth
+```
+
 > **Why `Invoke-RestMethod` and not `curl`?** It is built into PowerShell and handles JSON
 > correctly. Windows PowerShell's `curl.exe` often breaks JSON quotes. The public flight
 > GET requests also work by pasting the URL into a browser.
@@ -270,25 +305,27 @@ Invoke-RestMethod "$base/reservations" -Headers $auth    # should list reservati
 
 All URLs start with `http://<EC2 address>:8080/flightservices`.
 
-| Action | Method | URL | Body needed? | Login? |
+| Action | Method | URL | Body needed? | Lowest role |
 |---|---|---|---|---|
-| Create an account | POST | `/auth/register` | Yes | No |
-| List all flights | GET | `/flights` | No | No |
-| Search flights | GET | `/flights?from=AUS&to=NYC&departureDate=2018-02-05` | No | No |
-| Get one flight | GET | `/flights/{id}` | No | No |
-| Create a flight | POST | `/flights` | Yes | Yes |
-| Update a flight | PUT | `/flights/{id}` | Yes (all fields) | Yes |
-| Delete a flight | DELETE | `/flights/{id}` | No | Yes |
-| List all passengers | GET | `/passengers` | No | Yes |
-| Get one passenger | GET | `/passengers/{id}` | No | Yes |
-| Create a passenger | POST | `/passengers` | Yes | Yes |
-| Update a passenger | PUT | `/passengers/{id}` | Yes (all fields) | Yes |
-| Delete a passenger | DELETE | `/passengers/{id}` | No (also deletes their reservations) | Yes |
-| List all reservations | GET | `/reservations` | No | Yes |
-| Get one reservation | GET | `/reservations/{id}` | No | Yes |
-| Book a reservation | POST | `/reservations` | Yes (creates the passenger too) | Yes |
-| Check in / change bags | PUT | `/reservations/{id}` | Yes (only the fields you want to change) | Yes |
-| Delete a reservation | DELETE | `/reservations/{id}` | No | Yes |
+| Create an account | POST | `/auth/register` | Yes | Anyone |
+| List all flights | GET | `/flights` | No | Anyone |
+| Search flights | GET | `/flights?from=AUS&to=NYC&departureDate=2018-02-05` | No | Anyone |
+| Get one flight | GET | `/flights/{id}` | No | Anyone |
+| Create a flight | POST | `/flights` | Yes | ADMIN |
+| Update a flight | PUT | `/flights/{id}` | Yes (all fields) | ADMIN |
+| Delete a flight | DELETE | `/flights/{id}` | No | ADMIN |
+| List all passengers | GET | `/passengers` | No | AGENT |
+| Get one passenger | GET | `/passengers/{id}` | No | AGENT |
+| Create a passenger | POST | `/passengers` | Yes | AGENT |
+| Update a passenger | PUT | `/passengers/{id}` | Yes (all fields) | AGENT |
+| Delete a passenger | DELETE | `/passengers/{id}` | No (also deletes their reservations) | ADMIN |
+| List all reservations | GET | `/reservations` | No | AGENT |
+| Get one reservation | GET | `/reservations/{id}` | No | AGENT |
+| Book a reservation | POST | `/reservations` | Yes (creates the passenger too) | CUSTOMER |
+| Check in / change bags | PUT | `/reservations/{id}` | Yes (only the fields you want to change) | AGENT |
+| Delete a reservation | DELETE | `/reservations/{id}` | No | AGENT |
+| List users and roles | GET | `/admin/users` | No | ADMIN |
+| Change a user's role | PUT | `/admin/users/{username}/role` | Yes (`{"role": "AGENT"}`) | ADMIN |
 
 > **IDs:** the sample data has flights 1–10, passengers 1–6, reservations 1–6.
 > Anything you create gets the next free ID – **always use the `id` shown in the response**.
@@ -490,6 +527,7 @@ curl -u "$AUTH" -X DELETE $BASE/reservations/7
 | 204 No Content | Deleted (DELETE) | Nothing is printed – that's normal |
 | 400 Bad Request | Missing / invalid field or bad JSON | Read the `message` – it names the field |
 | 401 Unauthorized | No login, or wrong username / password | Check `$auth` (PowerShell) or `-u` (curl); register first if needed |
+| 403 Forbidden | Logged in, but your role isn't allowed to do this | See "Roles: who can do what"; ask an admin for a higher role |
 | 404 Not Found | That ID doesn't exist | List the records with GET to find valid IDs |
 | 409 Conflict | Not allowed with current data (e.g. deleting a flight with reservations, or a username that's taken) | Delete the related records first, or pick another username |
 
