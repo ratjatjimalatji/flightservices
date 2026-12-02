@@ -5,6 +5,9 @@
 spring.datasource.username=flightapp
 spring.datasource.password=your-db-password
 
+# Signing key for login tokens. Generate your own: openssl rand -base64 32
+app.jwt.secret=paste-the-output-of-openssl-rand-base64-32-here
+
 # Optional overrides
 #spring.datasource.url=jdbc:mysql://localhost:3306/reservation
 #server.port=8080

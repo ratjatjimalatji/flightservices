@@ -2,7 +2,8 @@ package com.bharath.flightreservation;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
@@ -14,11 +15,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
-import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcBuilderCustomizer;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.context.annotation.Bean;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.security.test.context.support.WithAnonymousUser;
@@ -27,29 +25,20 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 @SpringBootTest
 @AutoConfigureMockMvc
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
-@WithMockUser // every request runs as a logged-in user unless a test says otherwise
+@WithMockUser(roles = "ADMIN") // CRUD tests run as an admin; role rules are tested in RoleAccessTests
 class FlightservicesApplicationTests {
-
-	/** Sends a valid CSRF token with every request. Remove once CSRF is disabled (step 2). */
-	@TestConfiguration
-	static class CsrfForAllRequests {
-		@Bean
-		MockMvcBuilderCustomizer csrfCustomizer() {
-			return builder -> builder.defaultRequest(get("/").with(csrf()));
-		}
-	}
 
 	@Autowired
 	private MockMvc mvc;
 
 	@Autowired
-	private ObjectMapper mapper;
+	private JsonMapper mapper;
 
 	private static final String FLIGHT_JSON = "{\"flightNumber\":\"AA1\",\"operatingAirlines\":\"American Airlines\","
 			+ "\"departureCity\":\"AUS\",\"arrivalCity\":\"NYC\",\"dateOfDeparture\":\"2018-02-05\","
@@ -168,9 +157,51 @@ class FlightservicesApplicationTests {
 
 	@Test
 	@WithAnonymousUser
-	void anonymousRequestsAreRejectedButHealthIsOpen() throws Exception {
-		mvc.perform(get("/flights")).andExpect(status().isUnauthorized());
+	void anonymousUsersCanReadFlightsAndHealth() throws Exception {
+		long id = idOf(mvc.perform(post("/flights").with(user("admin").roles("ADMIN")).contentType(MediaType.APPLICATION_JSON)
+				.content(FLIGHT_JSON)).andExpect(status().isCreated()).andReturn());
+
+		mvc.perform(get("/flights").param("from", "AUS").param("to", "NYC").param("departureDate", "2018-02-05"))
+				.andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(1)));
+		mvc.perform(get("/flights/" + id)).andExpect(status().isOk());
 		mvc.perform(get("/actuator/health")).andExpect(status().isOk());
+	}
+
+	@Test
+	@WithAnonymousUser
+	void anonymousUsersCannotChangeFlightsOrSeeOtherData() throws Exception {
+		mvc.perform(post("/flights").contentType(MediaType.APPLICATION_JSON).content(FLIGHT_JSON))
+				.andExpect(status().isUnauthorized());
+		mvc.perform(put("/flights/1").contentType(MediaType.APPLICATION_JSON).content(FLIGHT_JSON))
+				.andExpect(status().isUnauthorized());
+		mvc.perform(delete("/flights/1")).andExpect(status().isUnauthorized());
+		mvc.perform(get("/passengers")).andExpect(status().isUnauthorized());
+		mvc.perform(get("/reservations")).andExpect(status().isUnauthorized());
+		mvc.perform(get("/reservations/1")).andExpect(status().isUnauthorized());
+		// "/flights/*" matches one path segment only, so deeper paths stay protected.
+		mvc.perform(get("/flights/1/anything")).andExpect(status().isUnauthorized());
+	}
+
+	@Test
+	@WithAnonymousUser
+	void tokenLoginWorksWithoutCsrfTokenAndCreatesNoSession() throws Exception {
+		mvc.perform(post("/auth/register").contentType(MediaType.APPLICATION_JSON)
+				.content("{\"username\":\"test-user\",\"password\":\"test-password\"}"))
+				.andExpect(status().isCreated());
+
+		long flightId = idOf(mvc.perform(post("/flights").with(user("admin").roles("ADMIN"))
+				.contentType(MediaType.APPLICATION_JSON).content(FLIGHT_JSON)).andExpect(status().isCreated()).andReturn());
+
+		// A newly registered user is a CUSTOMER, which is enough to book.
+		MvcResult result = mvc.perform(post("/reservations").with(TestLogin.as(mvc, "test-user", "test-password"))
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"flightId\":" + flightId + ",\"passengerFirstName\":\"A\",\"passengerLastName\":\"B\"}"))
+				.andExpect(status().isCreated()).andReturn();
+		assertNull(result.getRequest().getSession(false), "stateless API must not create a session");
+
+		mvc.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON)
+				.content("{\"username\":\"test-user\",\"password\":\"wrong-password\"}"))
+				.andExpect(status().isUnauthorized());
 	}
 
 	@Test
@@ -188,7 +219,7 @@ class FlightservicesApplicationTests {
 	@WithAnonymousUser
 	void corsHeadersArePresentEvenOn401() throws Exception {
 		// Without this the browser hides the 401 from the game's JavaScript ("CORS error").
-		mvc.perform(get("/flights").header(HttpHeaders.ORIGIN, "http://localhost:5173"))
+		mvc.perform(get("/reservations").header(HttpHeaders.ORIGIN, "http://localhost:5173"))
 				.andExpect(status().isUnauthorized())
 				.andExpect(header().exists(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN));
 	}
