@@ -186,6 +186,10 @@ class FlightservicesApplicationTests {
 	@Test
 	@WithAnonymousUser
 	void httpBasicLoginWorksWithoutCsrfTokenAndCreatesNoSession() throws Exception {
+		mvc.perform(post("/auth/register").contentType(MediaType.APPLICATION_JSON)
+				.content("{\"username\":\"test-user\",\"password\":\"test-password\"}"))
+				.andExpect(status().isCreated());
+
 		MvcResult result = mvc.perform(post("/flights").with(httpBasic("test-user", "test-password"))
 				.contentType(MediaType.APPLICATION_JSON).content(FLIGHT_JSON))
 				.andExpect(status().isCreated()).andReturn();

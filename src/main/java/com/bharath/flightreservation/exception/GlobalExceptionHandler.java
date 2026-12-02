@@ -31,6 +31,11 @@ public class GlobalExceptionHandler {
 		return error(HttpStatus.CONFLICT, ex.getMessage());
 	}
 
+	@ExceptionHandler(BadRequestException.class)
+	public ResponseEntity<Map<String, Object>> handleInvalidInput(BadRequestException ex) {
+		return error(HttpStatus.BAD_REQUEST, ex.getMessage());
+	}
+
 	@ExceptionHandler(DataIntegrityViolationException.class)
 	public ResponseEntity<Map<String, Object>> handleDataIntegrity(DataIntegrityViolationException ex) {
 		return error(HttpStatus.CONFLICT, "The request conflicts with existing data");

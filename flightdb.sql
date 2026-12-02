@@ -37,6 +37,22 @@ CREATE TABLE reservation
   FOREIGN KEY (FLIGHT_ID) REFERENCES flight(ID)
 );
 
+-- Login accounts. PASSWORD_HASH holds a BCrypt hash ("$2a$10$..."), never a
+-- plain password. No users are inserted below: this file is public, so any
+-- password in it would be public too. Create accounts with POST /auth/register.
+-- IF NOT EXISTS lets you run this statement on its own to add the table to an
+-- existing database (see README, "Adding the users table").
+CREATE TABLE IF NOT EXISTS users
+(
+  ID INT NOT NULL AUTO_INCREMENT,
+  USERNAME VARCHAR(50) NOT NULL,
+  PASSWORD_HASH VARCHAR(100) NOT NULL,
+  ENABLED TINYINT(1) NOT NULL DEFAULT 1,
+  CREATED TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (ID),
+  UNIQUE KEY UK_USERS_USERNAME (USERNAME)
+);
+
 
 insert into flight values(1,'AA1','American Airlines','AUS',
 'NYC',STR_TO_DATE('02-05-2018', '%m-%d-%Y'),'2018-02-05 03:14:07');

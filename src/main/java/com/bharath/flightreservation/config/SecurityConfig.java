@@ -12,6 +12,8 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
@@ -41,6 +43,8 @@ public class SecurityConfig {
 				.requestMatchers(EndpointRequest.to(HealthEndpoint.class)).permitAll()
 				// Flight search and details are public: the game shows them before login.
 				.requestMatchers(HttpMethod.GET, "/flights", "/flights/*").permitAll()
+				// Anyone can create an account (logging in is HTTP Basic on any request).
+				.requestMatchers(HttpMethod.POST, "/auth/register").permitAll()
 				// Spring Boot renders errors (e.g. a 400 from a ResponseStatusException) by
 				// forwarding to /error, and that forward is authorized too. Without this a
 				// bad public request would come back as 401 instead of its real status.
@@ -59,8 +63,19 @@ public class SecurityConfig {
 			.sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
 
 			// Username + password in the Authorization header for now; JWTs later.
+			// Users come from DatabaseUserDetailsService, checked with passwordEncoder().
 			.httpBasic(withDefaults());
 		return http.build();
+	}
+
+	/**
+	 * Hashes passwords on register and checks them on login. BCrypt is slow on
+	 * purpose (strength 10 = 2^10 rounds, roughly 50-100 ms), so stolen hashes are
+	 * expensive to brute-force, and it salts each hash automatically.
+	 */
+	@Bean
+	public PasswordEncoder passwordEncoder() {
+		return new BCryptPasswordEncoder();
 	}
 
 	@Bean
