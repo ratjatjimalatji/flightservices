@@ -153,6 +153,10 @@ sudo mysql -e "USE reservation; SELECT COUNT(*) FROM flight; SELECT COUNT(*) FRO
 
 You should see `10`, `6`, and `6`.
 
+> **Adding the users table** to a database you created before logins existed (keeps your data):
+> copy the `CREATE TABLE IF NOT EXISTS users ...` statement from `flightdb.sql` into a file such as
+> `users.sql`, then run `sudo mysql reservation < users.sql`.
+
 > **Starting over:** `flightdb.sql` fails if the tables already exist. To wipe everything and reload:
 > `sudo mysql -e "DROP DATABASE reservation;"` then run `sudo mysql < flightdb.sql` again.
 
@@ -233,32 +237,58 @@ Invoke-RestMethod "$base/actuator/health"
 
 Expected: `status : UP`
 
+### Create an account and log in
+
+Reading flights is public. **Everything else needs a login**, otherwise you get `401 Unauthorized`.
+
+Create an account once (username: 3–50 letters, digits, `.`, `_` or `-`; password: 8–72 characters):
+
+```powershell
+$account = @{ username = "lerato"; password = "choose-a-long-password" } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "$base/auth/register" -ContentType "application/json" -Body $account
+```
+
+Then save your login in a variable (do this every time you open a new Terminal 2). The examples
+below add `-Headers $auth` to every request that needs it:
+
+```powershell
+$pair = "lerato:choose-a-long-password"
+$auth = @{ Authorization = "Basic " + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pair)) }
+
+Invoke-RestMethod "$base/reservations" -Headers $auth    # should list reservations
+```
+
+> **This is HTTP Basic:** the username and password are sent with every request, only
+> Base64-encoded, **not encrypted**. Over plain `http://` anyone on the network path can read them.
+> Use a test password until the API is behind HTTPS.
+
 > **Why `Invoke-RestMethod` and not `curl`?** It is built into PowerShell and handles JSON
-> correctly. Windows PowerShell's `curl.exe` often breaks JSON quotes. GET requests also
-> work by pasting the URL into a browser.
+> correctly. Windows PowerShell's `curl.exe` often breaks JSON quotes. The public flight
+> GET requests also work by pasting the URL into a browser.
 
 ### Endpoint summary
 
 All URLs start with `http://<EC2 address>:8080/flightservices`.
 
-| Action | Method | URL | Body needed? |
-|---|---|---|---|
-| List all flights | GET | `/flights` | No |
-| Search flights | GET | `/flights?from=AUS&to=NYC&departureDate=2018-02-05` | No |
-| Get one flight | GET | `/flights/{id}` | No |
-| Create a flight | POST | `/flights` | Yes |
-| Update a flight | PUT | `/flights/{id}` | Yes (all fields) |
-| Delete a flight | DELETE | `/flights/{id}` | No |
-| List all passengers | GET | `/passengers` | No |
-| Get one passenger | GET | `/passengers/{id}` | No |
-| Create a passenger | POST | `/passengers` | Yes |
-| Update a passenger | PUT | `/passengers/{id}` | Yes (all fields) |
-| Delete a passenger | DELETE | `/passengers/{id}` | No (also deletes their reservations) |
-| List all reservations | GET | `/reservations` | No |
-| Get one reservation | GET | `/reservations/{id}` | No |
-| Book a reservation | POST | `/reservations` | Yes (creates the passenger too) |
-| Check in / change bags | PUT | `/reservations/{id}` | Yes (only the fields you want to change) |
-| Delete a reservation | DELETE | `/reservations/{id}` | No |
+| Action | Method | URL | Body needed? | Login? |
+|---|---|---|---|---|
+| Create an account | POST | `/auth/register` | Yes | No |
+| List all flights | GET | `/flights` | No | No |
+| Search flights | GET | `/flights?from=AUS&to=NYC&departureDate=2018-02-05` | No | No |
+| Get one flight | GET | `/flights/{id}` | No | No |
+| Create a flight | POST | `/flights` | Yes | Yes |
+| Update a flight | PUT | `/flights/{id}` | Yes (all fields) | Yes |
+| Delete a flight | DELETE | `/flights/{id}` | No | Yes |
+| List all passengers | GET | `/passengers` | No | Yes |
+| Get one passenger | GET | `/passengers/{id}` | No | Yes |
+| Create a passenger | POST | `/passengers` | Yes | Yes |
+| Update a passenger | PUT | `/passengers/{id}` | Yes (all fields) | Yes |
+| Delete a passenger | DELETE | `/passengers/{id}` | No (also deletes their reservations) | Yes |
+| List all reservations | GET | `/reservations` | No | Yes |
+| Get one reservation | GET | `/reservations/{id}` | No | Yes |
+| Book a reservation | POST | `/reservations` | Yes (creates the passenger too) | Yes |
+| Check in / change bags | PUT | `/reservations/{id}` | Yes (only the fields you want to change) | Yes |
+| Delete a reservation | DELETE | `/reservations/{id}` | No | Yes |
 
 > **IDs:** the sample data has flights 1–10, passengers 1–6, reservations 1–6.
 > Anything you create gets the next free ID – **always use the `id` shown in the response**.
@@ -297,7 +327,7 @@ $flight = @{
     estimatedDepartureTime = "2026-12-01T09:30:00"
 } | ConvertTo-Json
 
-Invoke-RestMethod -Method Post -Uri "$base/flights" -ContentType "application/json" -Body $flight
+Invoke-RestMethod -Method Post -Uri "$base/flights" -ContentType "application/json" -Body $flight -Headers $auth
 ```
 
 Note the `id` in the response (e.g. `11`) – the next examples use it.
@@ -314,13 +344,13 @@ $flight = @{
     estimatedDepartureTime = "2026-12-02T14:00:00"
 } | ConvertTo-Json
 
-Invoke-RestMethod -Method Put -Uri "$base/flights/11" -ContentType "application/json" -Body $flight
+Invoke-RestMethod -Method Put -Uri "$base/flights/11" -ContentType "application/json" -Body $flight -Headers $auth
 ```
 
 **DELETE – delete a flight**
 
 ```powershell
-Invoke-RestMethod -Method Delete -Uri "$base/flights/11"
+Invoke-RestMethod -Method Delete -Uri "$base/flights/11" -Headers $auth
 ```
 
 No output means it worked. A flight that still has reservations (e.g. flight `1`) can't be deleted – you'll get **409 Conflict**. Delete its reservations first.
@@ -332,13 +362,13 @@ No output means it worked. A flight that still has reservations (e.g. flight `1`
 **GET – list all passengers**
 
 ```powershell
-Invoke-RestMethod "$base/passengers"
+Invoke-RestMethod "$base/passengers" -Headers $auth
 ```
 
 **GET – one passenger**
 
 ```powershell
-Invoke-RestMethod "$base/passengers/1"
+Invoke-RestMethod "$base/passengers/1" -Headers $auth
 ```
 
 **POST – create a passenger**
@@ -352,7 +382,7 @@ $passenger = @{
     phone      = "0825550199"
 } | ConvertTo-Json
 
-Invoke-RestMethod -Method Post -Uri "$base/passengers" -ContentType "application/json" -Body $passenger
+Invoke-RestMethod -Method Post -Uri "$base/passengers" -ContentType "application/json" -Body $passenger -Headers $auth
 ```
 
 Rules: `firstName` and `lastName` are required, `email` must be a valid email, `phone` is max 10 characters.
@@ -368,13 +398,13 @@ $passenger = @{
     phone      = "0825550199"
 } | ConvertTo-Json
 
-Invoke-RestMethod -Method Put -Uri "$base/passengers/7" -ContentType "application/json" -Body $passenger
+Invoke-RestMethod -Method Put -Uri "$base/passengers/7" -ContentType "application/json" -Body $passenger -Headers $auth
 ```
 
 **DELETE – delete a passenger** (also deletes their reservations)
 
 ```powershell
-Invoke-RestMethod -Method Delete -Uri "$base/passengers/7"
+Invoke-RestMethod -Method Delete -Uri "$base/passengers/7" -Headers $auth
 ```
 
 ---
@@ -384,13 +414,13 @@ Invoke-RestMethod -Method Delete -Uri "$base/passengers/7"
 **GET – list all reservations**
 
 ```powershell
-Invoke-RestMethod "$base/reservations"
+Invoke-RestMethod "$base/reservations" -Headers $auth
 ```
 
 **GET – one reservation** (includes the full flight and passenger details)
 
 ```powershell
-Invoke-RestMethod "$base/reservations/1" | ConvertTo-Json -Depth 5
+Invoke-RestMethod "$base/reservations/1" -Headers $auth | ConvertTo-Json -Depth 5
 ```
 
 `ConvertTo-Json -Depth 5` shows the nested flight and passenger instead of `@{...}`.
@@ -406,7 +436,7 @@ $booking = @{
     passengerPhone     = "0835550123"
 } | ConvertTo-Json
 
-Invoke-RestMethod -Method Post -Uri "$base/reservations" -ContentType "application/json" -Body $booking
+Invoke-RestMethod -Method Post -Uri "$base/reservations" -ContentType "application/json" -Body $booking -Headers $auth
 ```
 
 The new reservation starts with `checkedIn = False` and `numberOfBags = 0`. Note its `id` (e.g. `7`).
@@ -416,19 +446,19 @@ The new reservation starts with `checkedIn = False` and `numberOfBags = 0`. Note
 ```powershell
 $update = @{ checkedIn = $true; numberOfBags = 2 } | ConvertTo-Json
 
-Invoke-RestMethod -Method Put -Uri "$base/reservations/7" -ContentType "application/json" -Body $update
+Invoke-RestMethod -Method Put -Uri "$base/reservations/7" -ContentType "application/json" -Body $update -Headers $auth
 ```
 
 Change just the bags (check-in status stays as it is):
 
 ```powershell
-Invoke-RestMethod -Method Put -Uri "$base/reservations/7" -ContentType "application/json" -Body '{"numberOfBags": 3}'
+Invoke-RestMethod -Method Put -Uri "$base/reservations/7" -ContentType "application/json" -Body '{"numberOfBags": 3}' -Headers $auth
 ```
 
 **DELETE – cancel a reservation**
 
 ```powershell
-Invoke-RestMethod -Method Delete -Uri "$base/reservations/7"
+Invoke-RestMethod -Method Delete -Uri "$base/reservations/7" -Headers $auth
 ```
 
 ---
@@ -437,12 +467,16 @@ Invoke-RestMethod -Method Delete -Uri "$base/reservations/7"
 
 ```bash
 BASE=http://YOUR-EC2-PUBLIC-DNS:8080/flightservices
+AUTH='lerato:choose-a-long-password'   # your username:password
 
-curl $BASE/flights
-curl -X POST $BASE/reservations -H "Content-Type: application/json" \
+curl -X POST $BASE/auth/register -H "Content-Type: application/json" \
+  -d '{"username":"lerato","password":"choose-a-long-password"}'
+
+curl $BASE/flights                     # public, no login
+curl -u "$AUTH" -X POST $BASE/reservations -H "Content-Type: application/json" \
   -d '{"flightId":2,"passengerFirstName":"Sipho","passengerLastName":"Ndlovu"}'
-curl -X PUT $BASE/reservations/7 -H "Content-Type: application/json" -d '{"checkedIn":true,"numberOfBags":2}'
-curl -X DELETE $BASE/reservations/7
+curl -u "$AUTH" -X PUT $BASE/reservations/7 -H "Content-Type: application/json" -d '{"checkedIn":true,"numberOfBags":2}'
+curl -u "$AUTH" -X DELETE $BASE/reservations/7
 ```
 
 ---
@@ -455,8 +489,9 @@ curl -X DELETE $BASE/reservations/7
 | 201 Created | Record created (POST) | Note the `id` in the response |
 | 204 No Content | Deleted (DELETE) | Nothing is printed – that's normal |
 | 400 Bad Request | Missing / invalid field or bad JSON | Read the `message` – it names the field |
+| 401 Unauthorized | No login, or wrong username / password | Check `$auth` (PowerShell) or `-u` (curl); register first if needed |
 | 404 Not Found | That ID doesn't exist | List the records with GET to find valid IDs |
-| 409 Conflict | Not allowed with current data (e.g. deleting a flight with reservations) | Delete the related records first |
+| 409 Conflict | Not allowed with current data (e.g. deleting a flight with reservations, or a username that's taken) | Delete the related records first, or pick another username |
 
 In PowerShell, errors appear in red; the server's explanation is in the `message` part.
 
