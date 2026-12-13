@@ -49,9 +49,12 @@ jobs:
     name: Publish to ECR and deploy to EC2
     needs: test
     # Only releases reach AWS. A manual run (Actions > CI/CD > Run workflow) deploys the chosen branch.
+    # Skipped (not failed) until the AWS_ROLE_ARN variable exists, i.e. until IAM is set up.
     if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/master') ||
-      github.event_name == 'workflow_dispatch'
+      vars.AWS_ROLE_ARN != '' && (
+        (github.event_name == 'push' && github.ref == 'refs/heads/master') ||
+        github.event_name == 'workflow_dispatch'
+      )
     runs-on: ubuntu-latest
     # Settings > Environments > production: add yourself as a required reviewer to approve each deploy.
     environment: production
