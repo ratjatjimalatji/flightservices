@@ -1,0 +1,16 @@
+# Only pom.xml and src/ are needed to build the image.
+# Secrets must never end up in an image layer.
+application-local.properties
+*.pem
+.env*
+
+target/
+out/
+.git/
+.github/
+.idea/
+.vscode/
+*.iml
+*.md
+*.txt
+*.sql

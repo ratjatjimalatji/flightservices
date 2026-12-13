@@ -1,6 +1,6 @@
 package com.bharath.flightreservation.dto;
 
-import javax.validation.constraints.Min;
+import jakarta.validation.constraints.Min;
 
 /**
  * Partial update: fields left out (null) keep their current value.

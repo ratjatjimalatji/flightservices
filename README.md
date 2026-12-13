@@ -42,14 +42,17 @@ Without the 8080 rule your requests will time out.
 
 ## 2. Build the JAR and copy files to EC2
 
-Do this in **Terminal 2 (your computer)**, inside the project folder.
+Do this in **Terminal 2 (your computer)**, inside the project folder. You need **JDK 17 or newer**
+(the app runs on Spring Boot 4). Maven itself is not needed: `mvnw` downloads the right version.
 
 ```powershell
 cd C:\path\to\flightservices
 
 # Build (creates target\flightservices.jar)
-mvn clean package
+.\mvnw clean package
 ```
+
+On Mac / Linux use `./mvnw clean package`.
 
 Copy the JAR and the database script to the EC2 instance:
 
@@ -150,6 +153,15 @@ sudo mysql -e "USE reservation; SELECT COUNT(*) FROM flight; SELECT COUNT(*) FRO
 
 You should see `10`, `6`, and `6`.
 
+> **Adding the users table** to a database you created before logins existed (keeps your data):
+> copy the `CREATE TABLE IF NOT EXISTS users ...` statement from `flightdb.sql` into a file such as
+> `users.sql`, then run `sudo mysql reservation < users.sql`.
+> If you already have a `users` table **without** a `ROLE` column, add it instead:
+> `sudo mysql reservation -e "ALTER TABLE users ADD COLUMN ROLE VARCHAR(20) NOT NULL DEFAULT 'CUSTOMER';"`
+>
+> Then link passengers to the account that booked them (needs the `users` table first):
+> `sudo mysql reservation -e "ALTER TABLE passenger ADD COLUMN USER_ID INT, ADD FOREIGN KEY (USER_ID) REFERENCES users(ID) ON DELETE SET NULL;"`
+
 > **Starting over:** `flightdb.sql` fails if the tables already exist. To wipe everything and reload:
 > `sudo mysql -e "DROP DATABASE reservation;"` then run `sudo mysql < flightdb.sql` again.
 
@@ -157,12 +169,25 @@ You should see `10`, `6`, and `6`.
 
 ## 6. Start the server (Terminal 1)
 
-The app needs the database password. **It is never stored in the code** – give it to the app in one of two ways.
+The app needs two secrets. **Neither is ever stored in the code:**
+
+- the **database password**, and
+- a **JWT signing secret**: a random key the app uses to sign login tokens. Anyone who has it
+  can create a token for any user, admins included. Generate it **once** on EC2 and keep it:
+
+  ```bash
+  openssl rand -base64 32
+  ```
+
+  Keep using the same value across restarts. Changing it logs everyone out (all existing tokens
+  stop working), which is also how you'd react if it ever leaked.
+
+Give both to the app in one of two ways.
 
 **Option A – environment variables on the command line** (quickest):
 
 ```bash
-DB_USERNAME=flightapp DB_PASSWORD='YourStrongPassword' java -jar flightservices.jar
+DB_USERNAME=flightapp DB_PASSWORD='YourStrongPassword' JWT_SECRET='paste-the-openssl-output' java -jar flightservices.jar
 ```
 
 **Option B – a private settings file** (so you don't retype it). In the same folder as the JAR:
@@ -171,11 +196,13 @@ DB_USERNAME=flightapp DB_PASSWORD='YourStrongPassword' java -jar flightservices.
 nano application-local.properties
 ```
 
-Type these two lines (with your password), then save with `Ctrl + O`, `Enter`, and exit with `Ctrl + X`:
+Type these three lines (with your password and the `openssl` output), then save with `Ctrl + O`,
+`Enter`, and exit with `Ctrl + X`:
 
 ```properties
 spring.datasource.username=flightapp
 spring.datasource.password=YourStrongPassword
+app.jwt.secret=paste-the-openssl-output
 ```
 
 Lock the file down and start the app:
@@ -206,6 +233,8 @@ Optional settings (put them before `java -jar` like the ones above):
 | `DB_NAME` | `reservation` | Database name |
 | `DB_USERNAME` | `root` | Database user |
 | `DB_PASSWORD` | **none – required** | Database password |
+| `JWT_SECRET` | **none – required** | Token signing key (`openssl rand -base64 32`); the app won't start without it |
+| `JWT_EXPIRY` | `1h` | How long a login token stays valid (e.g. `30m`, `8h`) |
 | `PORT` | `8080` | Port the API listens on |
 | `SHOW_SQL` | `false` | `true` prints every SQL query |
 
@@ -230,32 +259,105 @@ Invoke-RestMethod "$base/actuator/health"
 
 Expected: `status : UP`
 
+### Create an account and log in
+
+Reading flights is public. **Everything else needs a login**, otherwise you get `401 Unauthorized`.
+
+Create an account once (username: 3–50 letters, digits, `.`, `_` or `-`; password: 8–72 characters):
+
+```powershell
+$account = @{ username = "lerato"; password = "choose-a-long-password" } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "$base/auth/register" -ContentType "application/json" -Body $account
+```
+
+Then **log in**: this sends your password once and gets back a **token** (a signed "boarding pass"
+that proves who you are). Save it in `$auth`; the examples below add `-Headers $auth` to every
+request that needs it. Do this every time you open a new Terminal 2, and again when the token
+expires after **1 hour** (requests start returning `401`):
+
+```powershell
+$login = @{ username = "lerato"; password = "choose-a-long-password" } | ConvertTo-Json
+$token = (Invoke-RestMethod -Method Post -Uri "$base/auth/login" -ContentType "application/json" -Body $login).accessToken
+$auth  = @{ Authorization = "Bearer $token" }
+
+Invoke-RestMethod "$base/reservations" -Headers $auth    # should list your reservations
+```
+
+> **Over plain `http://`, the password (at login) and the token (on every request) are readable by
+> anyone on the network path**, and a stolen token works for up to an hour. Use a test password
+> until the API is behind HTTPS. The token's contents (username, role, expiry) are only encoded,
+> not encrypted: paste one into a JWT decoder and you'll see them. Its signature is what stops
+> anyone from changing them.
+
+### Roles: who can do what
+
+Every account has one role. Each role can do everything the roles below it can:
+
+| Role | Can do |
+|---|---|
+| **ADMIN** | Create, change and delete flights; delete passengers; change other users' roles |
+| **AGENT** (airline staff) | Manage passengers and **everyone's** reservations, cancel reservations (but not delete passengers) |
+| **CUSTOMER** | Browse flights, book, and view / check in **their own** reservations. **Every new account starts here.** |
+
+`401 Unauthorized` means you're not logged in (or the password is wrong); `403 Forbidden` means
+you're logged in but your role isn't allowed to do that.
+
+**Reservations belong to whoever booked them.** A customer asking for someone else's reservation
+gets `404 Not Found`, the same as for an ID that doesn't exist, so nobody can find out which
+reservations exist by trying IDs. The sample reservations in `flightdb.sql` belong to no one, so
+only AGENT and ADMIN accounts can see them.
+
+**Make yourself the first admin.** Registration always creates a CUSTOMER, so the first admin is
+set directly in the database. In **Terminal 1 (on EC2)**, after registering:
+
+```bash
+sudo mysql reservation -e "UPDATE users SET ROLE = 'ADMIN' WHERE USERNAME = 'lerato';"
+```
+
+Then **log in again**: your role is written into the token when you log in, so a token from
+before the change still says CUSTOMER (until it expires). The same applies to anyone whose role
+you change. Most examples below need ADMIN or AGENT, so do this before trying them.
+
+**Give someone else a role** (as an admin, from Terminal 2). Roles: `CUSTOMER`, `AGENT`, `ADMIN`.
+You can't change your own role, so there's always at least one admin.
+
+```powershell
+Invoke-RestMethod "$base/admin/users" -Headers $auth      # list users and their roles
+
+Invoke-RestMethod -Method Put -Uri "$base/admin/users/sipho/role" -ContentType "application/json" `
+    -Body '{"role": "AGENT"}' -Headers $auth
+```
+
 > **Why `Invoke-RestMethod` and not `curl`?** It is built into PowerShell and handles JSON
-> correctly. Windows PowerShell's `curl.exe` often breaks JSON quotes. GET requests also
-> work by pasting the URL into a browser.
+> correctly. Windows PowerShell's `curl.exe` often breaks JSON quotes. The public flight
+> GET requests also work by pasting the URL into a browser.
 
 ### Endpoint summary
 
 All URLs start with `http://<EC2 address>:8080/flightservices`.
 
-| Action | Method | URL | Body needed? |
-|---|---|---|---|
-| List all flights | GET | `/flights` | No |
-| Search flights | GET | `/flights?from=AUS&to=NYC&departureDate=2018-02-05` | No |
-| Get one flight | GET | `/flights/{id}` | No |
-| Create a flight | POST | `/flights` | Yes |
-| Update a flight | PUT | `/flights/{id}` | Yes (all fields) |
-| Delete a flight | DELETE | `/flights/{id}` | No |
-| List all passengers | GET | `/passengers` | No |
-| Get one passenger | GET | `/passengers/{id}` | No |
-| Create a passenger | POST | `/passengers` | Yes |
-| Update a passenger | PUT | `/passengers/{id}` | Yes (all fields) |
-| Delete a passenger | DELETE | `/passengers/{id}` | No (also deletes their reservations) |
-| List all reservations | GET | `/reservations` | No |
-| Get one reservation | GET | `/reservations/{id}` | No |
-| Book a reservation | POST | `/reservations` | Yes (creates the passenger too) |
-| Check in / change bags | PUT | `/reservations/{id}` | Yes (only the fields you want to change) |
-| Delete a reservation | DELETE | `/reservations/{id}` | No |
+| Action | Method | URL | Body needed? | Lowest role |
+|---|---|---|---|---|
+| Create an account | POST | `/auth/register` | Yes | Anyone |
+| Log in (get a token) | POST | `/auth/login` | Yes | Anyone |
+| List all flights | GET | `/flights` | No | Anyone |
+| Search flights | GET | `/flights?from=AUS&to=NYC&departureDate=2018-02-05` | No | Anyone |
+| Get one flight | GET | `/flights/{id}` | No | Anyone |
+| Create a flight | POST | `/flights` | Yes | ADMIN |
+| Update a flight | PUT | `/flights/{id}` | Yes (all fields) | ADMIN |
+| Delete a flight | DELETE | `/flights/{id}` | No | ADMIN |
+| List all passengers | GET | `/passengers` | No | AGENT |
+| Get one passenger | GET | `/passengers/{id}` | No | AGENT |
+| Create a passenger | POST | `/passengers` | Yes | AGENT |
+| Update a passenger | PUT | `/passengers/{id}` | Yes (all fields) | AGENT |
+| Delete a passenger | DELETE | `/passengers/{id}` | No (also deletes their reservations) | ADMIN |
+| List reservations | GET | `/reservations` | No | CUSTOMER (sees own) / AGENT (sees all) |
+| Get one reservation | GET | `/reservations/{id}` | No | CUSTOMER (own only) |
+| Book a reservation | POST | `/reservations` | Yes (creates the passenger too) | CUSTOMER |
+| Check in / change bags | PUT | `/reservations/{id}` | Yes (only the fields you want to change) | CUSTOMER (own only) |
+| Delete a reservation | DELETE | `/reservations/{id}` | No | AGENT |
+| List users and roles | GET | `/admin/users` | No | ADMIN |
+| Change a user's role | PUT | `/admin/users/{username}/role` | Yes (`{"role": "AGENT"}`) | ADMIN |
 
 > **IDs:** the sample data has flights 1–10, passengers 1–6, reservations 1–6.
 > Anything you create gets the next free ID – **always use the `id` shown in the response**.
@@ -294,7 +396,7 @@ $flight = @{
     estimatedDepartureTime = "2026-12-01T09:30:00"
 } | ConvertTo-Json
 
-Invoke-RestMethod -Method Post -Uri "$base/flights" -ContentType "application/json" -Body $flight
+Invoke-RestMethod -Method Post -Uri "$base/flights" -ContentType "application/json" -Body $flight -Headers $auth
 ```
 
 Note the `id` in the response (e.g. `11`) – the next examples use it.
@@ -311,13 +413,13 @@ $flight = @{
     estimatedDepartureTime = "2026-12-02T14:00:00"
 } | ConvertTo-Json
 
-Invoke-RestMethod -Method Put -Uri "$base/flights/11" -ContentType "application/json" -Body $flight
+Invoke-RestMethod -Method Put -Uri "$base/flights/11" -ContentType "application/json" -Body $flight -Headers $auth
 ```
 
 **DELETE – delete a flight**
 
 ```powershell
-Invoke-RestMethod -Method Delete -Uri "$base/flights/11"
+Invoke-RestMethod -Method Delete -Uri "$base/flights/11" -Headers $auth
 ```
 
 No output means it worked. A flight that still has reservations (e.g. flight `1`) can't be deleted – you'll get **409 Conflict**. Delete its reservations first.
@@ -329,13 +431,13 @@ No output means it worked. A flight that still has reservations (e.g. flight `1`
 **GET – list all passengers**
 
 ```powershell
-Invoke-RestMethod "$base/passengers"
+Invoke-RestMethod "$base/passengers" -Headers $auth
 ```
 
 **GET – one passenger**
 
 ```powershell
-Invoke-RestMethod "$base/passengers/1"
+Invoke-RestMethod "$base/passengers/1" -Headers $auth
 ```
 
 **POST – create a passenger**
@@ -349,7 +451,7 @@ $passenger = @{
     phone      = "0825550199"
 } | ConvertTo-Json
 
-Invoke-RestMethod -Method Post -Uri "$base/passengers" -ContentType "application/json" -Body $passenger
+Invoke-RestMethod -Method Post -Uri "$base/passengers" -ContentType "application/json" -Body $passenger -Headers $auth
 ```
 
 Rules: `firstName` and `lastName` are required, `email` must be a valid email, `phone` is max 10 characters.
@@ -365,13 +467,13 @@ $passenger = @{
     phone      = "0825550199"
 } | ConvertTo-Json
 
-Invoke-RestMethod -Method Put -Uri "$base/passengers/7" -ContentType "application/json" -Body $passenger
+Invoke-RestMethod -Method Put -Uri "$base/passengers/7" -ContentType "application/json" -Body $passenger -Headers $auth
 ```
 
 **DELETE – delete a passenger** (also deletes their reservations)
 
 ```powershell
-Invoke-RestMethod -Method Delete -Uri "$base/passengers/7"
+Invoke-RestMethod -Method Delete -Uri "$base/passengers/7" -Headers $auth
 ```
 
 ---
@@ -381,13 +483,13 @@ Invoke-RestMethod -Method Delete -Uri "$base/passengers/7"
 **GET – list all reservations**
 
 ```powershell
-Invoke-RestMethod "$base/reservations"
+Invoke-RestMethod "$base/reservations" -Headers $auth
 ```
 
 **GET – one reservation** (includes the full flight and passenger details)
 
 ```powershell
-Invoke-RestMethod "$base/reservations/1" | ConvertTo-Json -Depth 5
+Invoke-RestMethod "$base/reservations/1" -Headers $auth | ConvertTo-Json -Depth 5
 ```
 
 `ConvertTo-Json -Depth 5` shows the nested flight and passenger instead of `@{...}`.
@@ -403,7 +505,7 @@ $booking = @{
     passengerPhone     = "0835550123"
 } | ConvertTo-Json
 
-Invoke-RestMethod -Method Post -Uri "$base/reservations" -ContentType "application/json" -Body $booking
+Invoke-RestMethod -Method Post -Uri "$base/reservations" -ContentType "application/json" -Body $booking -Headers $auth
 ```
 
 The new reservation starts with `checkedIn = False` and `numberOfBags = 0`. Note its `id` (e.g. `7`).
@@ -413,19 +515,19 @@ The new reservation starts with `checkedIn = False` and `numberOfBags = 0`. Note
 ```powershell
 $update = @{ checkedIn = $true; numberOfBags = 2 } | ConvertTo-Json
 
-Invoke-RestMethod -Method Put -Uri "$base/reservations/7" -ContentType "application/json" -Body $update
+Invoke-RestMethod -Method Put -Uri "$base/reservations/7" -ContentType "application/json" -Body $update -Headers $auth
 ```
 
 Change just the bags (check-in status stays as it is):
 
 ```powershell
-Invoke-RestMethod -Method Put -Uri "$base/reservations/7" -ContentType "application/json" -Body '{"numberOfBags": 3}'
+Invoke-RestMethod -Method Put -Uri "$base/reservations/7" -ContentType "application/json" -Body '{"numberOfBags": 3}' -Headers $auth
 ```
 
 **DELETE – cancel a reservation**
 
 ```powershell
-Invoke-RestMethod -Method Delete -Uri "$base/reservations/7"
+Invoke-RestMethod -Method Delete -Uri "$base/reservations/7" -Headers $auth
 ```
 
 ---
@@ -435,11 +537,19 @@ Invoke-RestMethod -Method Delete -Uri "$base/reservations/7"
 ```bash
 BASE=http://YOUR-EC2-PUBLIC-DNS:8080/flightservices
 
-curl $BASE/flights
-curl -X POST $BASE/reservations -H "Content-Type: application/json" \
+curl -X POST $BASE/auth/register -H "Content-Type: application/json" \
+  -d '{"username":"lerato","password":"choose-a-long-password"}'
+
+# Log in and keep the token (needs jq; or copy "accessToken" from the output by hand)
+TOKEN=$(curl -s -X POST $BASE/auth/login -H "Content-Type: application/json" \
+  -d '{"username":"lerato","password":"choose-a-long-password"}' | jq -r .accessToken)
+AUTH="Authorization: Bearer $TOKEN"
+
+curl $BASE/flights                     # public, no login
+curl -H "$AUTH" -X POST $BASE/reservations -H "Content-Type: application/json" \
   -d '{"flightId":2,"passengerFirstName":"Sipho","passengerLastName":"Ndlovu"}'
-curl -X PUT $BASE/reservations/7 -H "Content-Type: application/json" -d '{"checkedIn":true,"numberOfBags":2}'
-curl -X DELETE $BASE/reservations/7
+curl -H "$AUTH" -X PUT $BASE/reservations/7 -H "Content-Type: application/json" -d '{"checkedIn":true,"numberOfBags":2}'
+curl -H "$AUTH" -X DELETE $BASE/reservations/7
 ```
 
 ---
@@ -452,8 +562,10 @@ curl -X DELETE $BASE/reservations/7
 | 201 Created | Record created (POST) | Note the `id` in the response |
 | 204 No Content | Deleted (DELETE) | Nothing is printed – that's normal |
 | 400 Bad Request | Missing / invalid field or bad JSON | Read the `message` – it names the field |
+| 401 Unauthorized | No token, token expired (after 1 hour), or wrong username / password at login | Log in again (`POST /auth/login`) and update `$auth`; register first if needed |
+| 403 Forbidden | Logged in, but your role isn't allowed to do this | See "Roles: who can do what"; ask an admin for a higher role |
 | 404 Not Found | That ID doesn't exist | List the records with GET to find valid IDs |
-| 409 Conflict | Not allowed with current data (e.g. deleting a flight with reservations) | Delete the related records first |
+| 409 Conflict | Not allowed with current data (e.g. deleting a flight with reservations, or a username that's taken) | Delete the related records first, or pick another username |
 
 In PowerShell, errors appear in red; the server's explanation is in the `message` part.
 
@@ -464,7 +576,7 @@ In PowerShell, errors appear in red; the server's explanation is in the `message
 Instead of step 6, start the app in the background (Terminal 1):
 
 ```bash
-DB_USERNAME=flightapp DB_PASSWORD='YourStrongPassword' nohup java -jar flightservices.jar > app.log 2>&1 &
+DB_USERNAME=flightapp DB_PASSWORD='YourStrongPassword' JWT_SECRET='paste-the-openssl-output' nohup java -jar flightservices.jar > app.log 2>&1 &
 tail -f app.log          # watch the log; Ctrl + C stops watching (the app keeps running)
 ```
 
@@ -480,7 +592,7 @@ pkill -f flightservices.jar
 
 You only need a new JAR when the **code** changes. Adding data (POST / PUT / DELETE) does **not** need a new JAR.
 
-1. Terminal 2: `mvn clean package`, then copy the new JAR to EC2 (step 2).
+1. Terminal 2: `.\mvnw clean package`, then copy the new JAR to EC2 (step 2).
 2. Terminal 1: stop the running app (`Ctrl + C` or `pkill -f flightservices.jar`).
 3. Terminal 1: start it again (step 6).
 
@@ -506,11 +618,16 @@ You only need a new JAR when the **code** changes. Adding data (POST / PUT / DEL
 With MySQL running on your computer and `flightdb.sql` loaded:
 
 ```powershell
-# One-time: create your private settings file, then put your MySQL username/password in it
+# One-time: generate a JWT secret (crypto-strength random bytes; don't use Get-Random for keys)
+$bytes = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+[Convert]::ToBase64String($bytes)
+
+# One-time: create your private settings file, then put your MySQL username/password
+# and the secret above (app.jwt.secret=...) in it
 Copy-Item application-local.properties.example application-local.properties
 notepad application-local.properties
 
-mvn spring-boot:run
+.\mvnw spring-boot:run
 # or
 java -jar target\flightservices.jar
 ```

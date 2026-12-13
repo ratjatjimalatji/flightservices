@@ -3,14 +3,13 @@ package com.bharath.flightreservation;
 import java.time.LocalDate;
 import java.util.List;
 
-import javax.validation.Valid;
+import jakarta.validation.Valid;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.bind.annotation.CrossOrigin;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -30,7 +29,6 @@ import com.bharath.flightreservation.repos.FlightRepository;
 import com.bharath.flightreservation.repos.ReservationRepository;
 
 @RestController
-@CrossOrigin
 @RequestMapping("/flights")
 public class FlightRestController {
 

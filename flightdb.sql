@@ -1,6 +1,25 @@
 CREATE DATABASE IF NOT EXISTS reservation;
 USE reservation;
 
+-- Login accounts. PASSWORD_HASH holds a BCrypt hash ("$2a$10$..."), never a
+-- plain password. No users are inserted below: this file is public, so any
+-- password in it would be public too. Create accounts with POST /auth/register.
+-- IF NOT EXISTS lets you run this statement on its own to add the table to an
+-- existing database (see README, "Adding the users table").
+CREATE TABLE IF NOT EXISTS users
+(
+  ID INT NOT NULL AUTO_INCREMENT,
+  USERNAME VARCHAR(50) NOT NULL,
+  PASSWORD_HASH VARCHAR(100) NOT NULL,
+  ENABLED TINYINT(1) NOT NULL DEFAULT 1,
+  -- CUSTOMER (default), AGENT (staff) or ADMIN. Make the first admin with:
+  --   UPDATE users SET ROLE = 'ADMIN' WHERE USERNAME = 'your-username';
+  ROLE VARCHAR(20) NOT NULL DEFAULT 'CUSTOMER',
+  CREATED TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (ID),
+  UNIQUE KEY UK_USERS_USERNAME (USERNAME)
+);
+
 CREATE TABLE flight
 (
   ID INT  NOT NULL AUTO_INCREMENT,
@@ -21,7 +40,10 @@ CREATE TABLE passenger
   MIDDLE_NAME   VARCHAR(256),
   EMAIL VARCHAR(50),
   PHONE VARCHAR(10),
-  PRIMARY KEY (ID)
+  -- The account that booked this passenger (NULL for staff-created / sample data).
+  USER_ID INT,
+  PRIMARY KEY (ID),
+  FOREIGN KEY (USER_ID) REFERENCES users(ID) ON DELETE SET NULL
 );
 
 CREATE TABLE reservation
